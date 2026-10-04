@@ -18,6 +18,8 @@ using UnityEngine.InputSystem;
 ///   Attack       (Trigger) dikirim saat klik kiri
 ///   AttackIndex  (Int)     0 = atack1, 1 = atack2, 2 = atack3 (combo)
 ///   Die          (Trigger) dikirim saat karakter mati
+///   Dodge        (Trigger) dikirim saat side step dimulai
+///   DodgeSpeedMult (Float) pengali kecepatan state 'side step' (diisi otomatis oleh skrip)
 ///
 /// Saran threshold transisi di Animator Controller:
 ///   idle -> walk : Speed > 0.1      walk -> idle : Speed < 0.1
@@ -28,6 +30,7 @@ using UnityEngine.InputSystem;
 ///   Shift        : lari
 ///   Space        : lompat
 ///   Klik kiri    : serang (tekan berulang untuk combo)
+///   Left Ctrl    : side step / dodge
 /// </summary>
 [RequireComponent(typeof(CharacterController))]
 [DisallowMultipleComponent]
@@ -44,6 +47,8 @@ public class PlayerMovement : MonoBehaviour
     private static readonly int AttackHash = Animator.StringToHash("Attack");
     private static readonly int AttackIndexHash = Animator.StringToHash("AttackIndex");
     private static readonly int DieHash = Animator.StringToHash("Die");
+    private static readonly int DodgeHash = Animator.StringToHash("Dodge");
+    private static readonly int DodgeSpeedMultHash = Animator.StringToHash("DodgeSpeedMult");
 
     // ============================================================
     //  REFERENSI
@@ -148,6 +153,35 @@ public class PlayerMovement : MonoBehaviour
     [SerializeField] private bool requireLockedCursor = true;
 
     // ============================================================
+    //  SIDE STEP (DODGE)
+    // ============================================================
+    [Header("Side Step (Dodge)")]
+    [Tooltip("Durasi total dodge (detik). Klip 'side step' dipercepat otomatis supaya pas dengan durasi ini.")]
+    [SerializeField, Range(0.3f, 1.5f)] private float dodgeDuration = 0.7f;
+
+    [Tooltip("Jarak geser total dodge (meter).")]
+    [SerializeField, Range(0.5f, 8f)] private float dodgeDistance = 3f;
+
+    [Tooltip("Arah geser relatif badan karakter. Centang = ke kanan, tidak dicentang = ke kiri. " +
+             "Sesuaikan dengan arah langkah di klip 'side step'.")]
+    [SerializeField] private bool sideStepToRight = true;
+
+    [Tooltip("Detik (dihitung dari awal dodge) kapan kebal (i-frame) mulai aktif.")]
+    [SerializeField, Range(0f, 0.5f)] private float invincibleStart = 0.05f;
+
+    [Tooltip("Detik (dihitung dari awal dodge) kapan kebal berakhir.")]
+    [SerializeField, Range(0.05f, 1.5f)] private float invincibleEnd = 0.4f;
+
+    [Tooltip("Jeda setelah dodge selesai sebelum dodge bisa dipakai lagi (detik).")]
+    [SerializeField, Range(0f, 2f)] private float dodgeCooldown = 0.15f;
+
+    [Tooltip("Kalau true, dodge boleh membatalkan serangan yang sedang berjalan.")]
+    [SerializeField] private bool dodgeCancelsAttack = false;
+
+    [Tooltip("Panjang klip 'side step' (detik), dipakai kalau klipnya tidak ditemukan otomatis di Animator Controller.")]
+    [SerializeField, Range(0.2f, 5f)] private float fallbackClipLength = 2.458f;
+
+    // ============================================================
     //  ANIMASI
     // ============================================================
     [Header("Animator")]
@@ -179,6 +213,13 @@ public class PlayerMovement : MonoBehaviour
     private float comboTimer;             // hitung mundur reset combo
     private float bufferTimer;            // hitung mundur input buffer
     private int comboIndex = -1;          // -1 = belum ada combo
+    private float jumpGraceTimer;         // paksa Grounded = false sebentar setelah lompat
+
+    private bool isDodging;
+    private float dodgeTimer;             // waktu berjalan sejak dodge dimulai
+    private float dodgeCooldownTimer;     // sisa jeda sebelum dodge berikutnya
+    private Vector3 dodgeDirection;       // arah geser dunia (dikunci selama dodge)
+    private float dodgeClipLength;        // panjang klip 'side step' (detik)
 
     // ============================================================
     //  UNITY LIFECYCLE
@@ -198,6 +239,7 @@ public class PlayerMovement : MonoBehaviour
         // Jaga nilai Inspector tetap masuk akal.
         runSpeed = Mathf.Max(runSpeed, walkSpeed + 0.1f);   // lari harus lebih cepat dari jalan
         gravity = Mathf.Min(gravity, -0.1f);               // gravitasi positif membuat lompat jadi NaN
+        invincibleEnd = Mathf.Max(invincibleEnd, invincibleStart + 0.01f);
     }
 
     private void Awake()
@@ -215,6 +257,8 @@ public class PlayerMovement : MonoBehaviour
             Camera cam = Camera.main != null ? Camera.main : FindAnyObjectByType<Camera>();
             if (cam != null) cameraTransform = cam.transform;
         }
+
+        dodgeClipLength = FindClipLength("side step", fallbackClipLength);
 
         ValidateAnimatorSetup();
     }
@@ -244,7 +288,7 @@ public class PlayerMovement : MonoBehaviour
         string[] required =
         {
             "Speed", "Horizontal", "Vertical", "Grounded",
-            "Jump", "Attack", "AttackIndex", "Die"
+            "Jump", "Attack", "AttackIndex", "Die", "Dodge", "DodgeSpeedMult"
         };
 
         var existing = new System.Collections.Generic.HashSet<string>();
@@ -263,6 +307,19 @@ public class PlayerMovement : MonoBehaviour
         }
     }
 
+    /// <summary>Cari panjang klip (detik) di Animator Controller berdasarkan kata kunci nama klip.</summary>
+    private float FindClipLength(string keyword, float fallback)
+    {
+        if (animator == null || animator.runtimeAnimatorController == null) return fallback;
+
+        foreach (AnimationClip clip in animator.runtimeAnimatorController.animationClips)
+        {
+            if (clip != null && clip.name.IndexOf(keyword, System.StringComparison.OrdinalIgnoreCase) >= 0)
+                return clip.length;
+        }
+        return fallback;
+    }
+
     private void Start()
     {
         if (animator == null) return;
@@ -276,11 +333,15 @@ public class PlayerMovement : MonoBehaviour
         animator.ResetTrigger(JumpHash);
         animator.ResetTrigger(AttackHash);
         animator.ResetTrigger(DieHash);
+        animator.ResetTrigger(DodgeHash);
+        animator.SetFloat(DodgeSpeedMultHash, 1f);
     }
 
     private void Update()
     {
         float dt = Time.deltaTime;
+        jumpGraceTimer -= dt;      // hitung mundur masa tunggu setelah lompat
+        dodgeCooldownTimer -= dt;  // hitung mundur jeda antar dodge
 
         if (isDead)
         {
@@ -293,7 +354,10 @@ public class PlayerMovement : MonoBehaviour
 
         ReadInput();
         TickAttack(dt);
-        TickMovement(dt);
+
+        if (isDodging) TickDodge(dt);   // saat dodge, gerak biasa dikunci
+        else TickMovement(dt);
+
         PushToAnimator(dt);
     }
 
@@ -305,6 +369,7 @@ public class PlayerMovement : MonoBehaviour
         moveInput = Vector2.zero;
         bool jumpPressed = false;
         bool attackPressed = false;
+        bool dodgePressed = false;
 
         // Saat pause / kursor bebas, semua input diabaikan supaya klik di UI
         // atau di jendela Editor tidak membuat karakter menyerang atau berjalan.
@@ -325,6 +390,7 @@ public class PlayerMovement : MonoBehaviour
 
                 isRunning = kb.leftShiftKey.isPressed || kb.rightShiftKey.isPressed;
                 jumpPressed = kb.spaceKey.wasPressedThisFrame;
+                dodgePressed = kb.leftCtrlKey.wasPressedThisFrame;
             }
 
             Mouse mouse = Mouse.current;
@@ -336,6 +402,7 @@ public class PlayerMovement : MonoBehaviour
             moveInput     = new Vector2(Input.GetAxisRaw("Horizontal"), Input.GetAxisRaw("Vertical"));
             isRunning     = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
             jumpPressed   = Input.GetButtonDown("Jump");
+            dodgePressed  = Input.GetKeyDown(KeyCode.LeftControl);
             attackPressed = Input.GetMouseButtonDown(0);
 #else
             Debug.LogWarning("[PlayerMovement] Tidak ada Input Handler aktif. Buka Edit > Project Settings > Player > Active Input Handling.");
@@ -352,6 +419,9 @@ public class PlayerMovement : MonoBehaviour
         // ---- Lompat ----
         if (jumpPressed) TryJump();
 
+        // ---- Side step ----
+        if (dodgePressed) TryDodge();
+
         // ---- Buffer input serang ----
         bufferTimer = Mathf.Max(0f, bufferTimer - Time.deltaTime);
         if (attackPressed) bufferTimer = inputBufferTime;
@@ -361,9 +431,11 @@ public class PlayerMovement : MonoBehaviour
     {
         if (!controller.isGrounded) return;
         if (isAttacking) return;
+        if (isDodging) return;
 
         // v = sqrt(2 * g * h)  -> menghasilkan tinggi lompat persis jumpHeight.
         verticalVelocity = Mathf.Sqrt(jumpHeight * -2f * gravity);
+        jumpGraceTimer = 0.15f;    // Grounded dipaksa false 0.15 detik supaya animasi jump sempat main
 
         if (animator != null) animator.SetTrigger(JumpHash);
     }
@@ -406,6 +478,7 @@ public class PlayerMovement : MonoBehaviour
     {
         if (isDead) return;
         if (isAttacking) return;      // serangan tidak boleh menimpa dirinya sendiri
+        if (isDodging) return;        // tidak bisa menyerang saat dodge (input tetap masuk buffer)
         if (comboLength <= 0) return; // serangan dimatikan
 
         comboIndex = (comboIndex + 1) % comboLength;
@@ -437,6 +510,63 @@ public class PlayerMovement : MonoBehaviour
 
         // Tempat paling umum untuk memanggil sistem damage / audio / partikel.
         onAttackHit.Invoke();
+    }
+
+    // ============================================================
+    //  2b. SIDE STEP (DODGE)
+    // ============================================================
+    private void TryDodge()
+    {
+        if (isDead || isDodging) return;
+        if (dodgeCooldownTimer > 0f) return;
+        if (!controller.isGrounded) return;
+
+        if (isAttacking)
+        {
+            if (!dodgeCancelsAttack) return;
+
+            // Batalkan serangan yang sedang berjalan.
+            isAttacking = false;
+            attackTimer = 0f;
+            bufferTimer = 0f;
+            if (animator != null) animator.ResetTrigger(AttackHash);
+        }
+
+        isDodging = true;
+        dodgeTimer = 0f;
+
+        // Arah geser dikunci saat dodge dimulai (relatif badan karakter).
+        Vector3 side = transform.right;
+        side.y = 0f;
+        dodgeDirection = side.normalized * (sideStepToRight ? 1f : -1f);
+
+        if (animator != null)
+        {
+            // Percepat klip supaya durasinya sama dengan dodgeDuration.
+            animator.SetFloat(DodgeSpeedMultHash, dodgeClipLength / dodgeDuration);
+            animator.SetTrigger(DodgeHash);
+        }
+    }
+
+    private void TickDodge(float dt)
+    {
+        dodgeTimer += dt;
+        float t = Mathf.Clamp01(dodgeTimer / dodgeDuration);
+
+        // Kecepatan turun linear dari 2x rata-rata sampai 0, jadi total jarak = dodgeDistance
+        // dan gerakan terasa meluncur cepat lalu mengerem.
+        float speed = 2f * dodgeDistance / dodgeDuration * (1f - t);
+        horizontalVelocity = dodgeDirection * speed;
+
+        // Badan tidak diputar selama dodge (arah hadap terkunci).
+        ApplyGravityAndMove(dt);
+
+        if (dodgeTimer >= dodgeDuration)
+        {
+            isDodging = false;
+            dodgeCooldownTimer = dodgeCooldown;
+            horizontalVelocity = Vector3.zero;
+        }
     }
 
     // ============================================================
@@ -515,12 +645,14 @@ public class PlayerMovement : MonoBehaviour
     {
         if (animator == null) return;
 
-        animator.SetFloat(SpeedHash, GetNormalizedSpeed(), speedDampTime, dt);
-        animator.SetBool(GroundedHash, isGrounded);
+        // Saat dodge, Speed dikirim 0 supaya transisi idle/walk/run tidak ikut terpicu.
+        float speed01 = isDodging ? 0f : GetNormalizedSpeed();
+        animator.SetFloat(SpeedHash, speed01, speedDampTime, dt);
+        animator.SetBool(GroundedHash, isGrounded && jumpGraceTimer <= 0f);
 
         // Arah gerak dalam ruang lokal karakter (untuk blend tree 8 arah).
         Vector3 localDirection = Vector3.zero;
-        if (horizontalVelocity.sqrMagnitude > 0.01f)
+        if (!isDodging && horizontalVelocity.sqrMagnitude > 0.01f)
             localDirection = transform.InverseTransformDirection(horizontalVelocity.normalized);
 
         animator.SetFloat(HorizontalHash, localDirection.x, speedDampTime, dt);
@@ -559,7 +691,7 @@ public class PlayerMovement : MonoBehaviour
                           : animator.IsInTransition(0) ? "TRANSISI..."
                           : "OK";
 
-        GUI.Box(new Rect(10, 10, 360, 165), "PlayerMovement Debug");
+        GUI.Box(new Rect(10, 10, 360, 185), "PlayerMovement Debug");
         GUI.Label(new Rect(20, 30, 340, 20), "Animator     : " + animStatus);
         GUI.Label(new Rect(20, 50, 340, 20), "Input        : " + (inputBlocked ? "DIBLOKIR (kursor bebas / pause)" : "aktif")
                                            + "  WASD=" + moveInput.ToString("F2"));
@@ -572,6 +704,7 @@ public class PlayerMovement : MonoBehaviour
             "Grounded=" + isGrounded + "  Attack=" + isAttacking + "  Combo=" + comboIndex);
         GUI.Label(new Rect(20, 130, 340, 20), "isRunning=" + isRunning + "  Dead=" + isDead);
         GUI.Label(new Rect(20, 150, 340, 20), "RootMotion  : " + (animator != null && animator.applyRootMotion ? "AKTIF (bisa bentrok)" : "mati"));
+        GUI.Label(new Rect(20, 170, 340, 20), "Dodge=" + isDodging + "  Kebal=" + IsInvincible + "  Cooldown=" + Mathf.Max(0f, dodgeCooldownTimer).ToString("F2"));
     }
 
     // ============================================================
@@ -584,6 +717,7 @@ public class PlayerMovement : MonoBehaviour
 
         isDead = true;
         isAttacking = false;
+        isDodging = false;
         bufferTimer = 0f;
         horizontalVelocity = Vector3.zero;
         verticalVelocity = 0f;
@@ -594,6 +728,7 @@ public class PlayerMovement : MonoBehaviour
         {
             animator.ResetTrigger(AttackHash);
             animator.ResetTrigger(JumpHash);
+            animator.ResetTrigger(DodgeHash);
             animator.SetTrigger(DieHash);
         }
 
@@ -604,6 +739,8 @@ public class PlayerMovement : MonoBehaviour
     public void Respawn(Vector3 position)
     {
         isDead = false;
+        isDodging = false;
+        dodgeCooldownTimer = 0f;
         horizontalVelocity = Vector3.zero;
         verticalVelocity = 0f;
         comboIndex = -1;
@@ -625,6 +762,7 @@ public class PlayerMovement : MonoBehaviour
             animator.ResetTrigger(AttackHash);
             animator.ResetTrigger(JumpHash);
             animator.SetInteger(AttackIndexHash, 0);
+            animator.ResetTrigger(DodgeHash);
 
             int idleHash = Animator.StringToHash(idleStateName);
             if (animator.HasState(0, idleHash))
@@ -655,6 +793,10 @@ public class PlayerMovement : MonoBehaviour
     // ============================================================
     public bool IsDead => isDead;
     public bool IsAttacking => isAttacking;
+    public bool IsDodging => isDodging;
+
+    /// <summary>True selama jendela i-frame dodge. Sistem damage musuh harus mengecek ini sebelum melukai pemain.</summary>
+    public bool IsInvincible => isDodging && dodgeTimer >= invincibleStart && dodgeTimer <= invincibleEnd;
     public float CurrentSpeed => horizontalVelocity.magnitude;
 
     /// <summary>Nilai 0..1 yang dikirim ke parameter Animator "Speed".</summary>

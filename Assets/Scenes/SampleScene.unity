@@ -289,6 +289,14 @@ MonoBehaviour:
       m_Calls: []
   idleStateName: idle1
   requireLockedCursor: 1
+  dodgeDuration: 0.7
+  dodgeDistance: 3
+  sideStepToRight: 1
+  invincibleStart: 0.05
+  invincibleEnd: 0.4
+  dodgeCooldown: 0.15
+  dodgeCancelsAttack: 0
+  fallbackClipLength: 2.458
   speedDampTime: 0.12
   showDebugInfo: 0
 --- !u!143 &319683461
