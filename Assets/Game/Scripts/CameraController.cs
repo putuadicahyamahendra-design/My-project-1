@@ -59,7 +59,7 @@ public class CameraController : MonoBehaviour
     //  JARAK KAMERA
     // ============================================================
     [Header("Jarak Kamera")]
-    [Tooltip("Jarak kamera dari karakter (meter).")]
+    [Tooltip("Jarak kamera maksimum dari karakter (meter). Nilai ini tidak berubah saat zoom; jarak aktif disimpan terpisah.")]
     [SerializeField, Range(0.5f, 15f)] private float distance = 3.5f;
 
     [Tooltip("Jarak terdekat kamera ke karakter (dipakai saat menabrak dinding).")]
@@ -101,13 +101,19 @@ public class CameraController : MonoBehaviour
     [Tooltip("Kalau true, kursor dikunci lagi setiap kali jendela game kembali fokus (alt-tab).")]
     [SerializeField] private bool relockOnFocus = true;
 
+    [Tooltip("Kalau true, klik kiri saat kursor bebas (setelah menekan Escape) mengunci kursor lagi. " +
+             "Matikan kalau memakai menu pause dengan tombol UI, supaya klik tombol tidak ikut mengunci kursor.")]
+    [SerializeField] private bool relockOnClick = true;
+
     // ============================================================
     //  STATE
     // ============================================================
     private float yaw;          // rotasi horizontal (sumbu Y)
     private float pitch;        // rotasi vertikal  (sumbu X)
     private float targetDistance;
+    private float currentDistance;   // jarak aktif (hasil zoom halus); 'distance' tetap menjadi batas maksimum
     private bool isCursorLocked;
+    private readonly RaycastHit[] hitBuffer = new RaycastHit[16];   // buffer SphereCast, supaya tidak ada alokasi tiap frame
 
     // ============================================================
     //  UNITY LIFECYCLE
@@ -119,6 +125,7 @@ public class CameraController : MonoBehaviour
         if (movement != null) target = movement.transform;
 
         targetDistance = distance;
+        currentDistance = distance;
     }
 
     private void Awake()
@@ -138,6 +145,7 @@ public class CameraController : MonoBehaviour
         }
 
         targetDistance = distance;
+        currentDistance = distance;
     }
 
     private void Start()
@@ -200,6 +208,10 @@ public class CameraController : MonoBehaviour
 
             float scroll = mouse.scroll.ReadValue().y / 120f;
             if (isCursorLocked) ApplyZoomInput(scroll);
+
+            // Setelah Escape, klik kiri mengunci kursor lagi.
+            if (!isCursorLocked && relockOnClick && mouse.leftButton.wasPressedThisFrame)
+                SetCursorLocked(true);
         }
 
         Keyboard keyboard = Keyboard.current;
@@ -210,6 +222,10 @@ public class CameraController : MonoBehaviour
         {
             mouseDelta = new Vector2(Input.GetAxis("Mouse X"), Input.GetAxis("Mouse Y"));
             ApplyZoomInput(Input.GetAxis("Mouse ScrollWheel"));
+        }
+        else if (relockOnClick && Input.GetMouseButtonDown(0))
+        {
+            SetCursorLocked(true);
         }
 
         escapePressed = Input.GetKeyDown(KeyCode.Escape);
@@ -238,14 +254,19 @@ public class CameraController : MonoBehaviour
     private void ApplyZoomInput(float scroll)
     {
         if (Mathf.Approximately(scroll, 0f)) return;
-        targetDistance = Mathf.Clamp(targetDistance + scroll * zoomSpeed, minDistance, distance);
+
+        // Scroll naik = zoom in (jarak mengecil), scroll turun = zoom out.
+        // Batas atas adalah 'distance' (maksimum) yang tidak ikut berubah saat zoom.
+        targetDistance = Mathf.Clamp(targetDistance - scroll * zoomSpeed, minDistance, distance);
     }
 
     private void UpdateZoom(float dt)
     {
-        // Zoom hanyaaju-mundur halus, tidak memotong minDistance secara mendadak.
+        // Zoom maju-mundur halus, tidak memotong minDistance secara mendadak.
+        // Yang di-lerp adalah currentDistance, bukan distance (batas maksimum),
+        // sehingga setelah zoom in kamu tetap bisa zoom out sampai jarak awal.
         targetDistance = Mathf.Clamp(targetDistance, minDistance, distance);
-        distance = Mathf.Lerp(distance, targetDistance, 1f - Mathf.Exp(-ZoomSmoothRate * dt));
+        currentDistance = Mathf.Lerp(currentDistance, targetDistance, 1f - Mathf.Exp(-ZoomSmoothRate * dt));
     }
 
     // ============================================================
@@ -263,7 +284,7 @@ public class CameraController : MonoBehaviour
         Vector3 focus = target.position + Vector3.up * heightOffset;
 
         // Offset kamera dalam ruang rotasi tadi: ke belakang (-Z) dan geser shoulder.
-        Vector3 offset = rotation * new Vector3(shoulderOffset, 0f, -Mathf.Max(distance, 0.05f));
+        Vector3 offset = rotation * new Vector3(shoulderOffset, 0f, -Mathf.Max(currentDistance, 0.05f));
         float totalDistance = offset.magnitude;
         Vector3 direction = offset / totalDistance;
 
@@ -271,33 +292,44 @@ public class CameraController : MonoBehaviour
 
         if (avoidObstacles)
         {
-            // SphereCastAll + lewati karakter sendiri, jadi tidak perlu atur layer terpisah.
-            RaycastHit[] hits = Physics.SphereCastAll(
+            // SphereCastNonAlloc (tanpa alokasi array tiap frame) + lewati karakter sendiri,
+            // jadi tidak perlu atur layer terpisah.
+            int hitCount = Physics.SphereCastNonAlloc(
                 focus,
                 collisionRadius,
                 direction,
+                hitBuffer,
                 totalDistance + collisionPadding,
                 collisionMask,
                 QueryTriggerInteraction.Ignore);
 
-            for (int i = 0; i < hits.Length; i++)
+            for (int i = 0; i < hitCount; i++)
             {
-                Transform hitTransform = hits[i].collider.transform;
+                Transform hitTransform = hitBuffer[i].collider.transform;
 
                 // Abaikan semua collider milik karakter yang diikuti.
                 if (target.IsChildOf(hitTransform) || hitTransform.IsChildOf(target)) continue;
 
-                allowed = Mathf.Min(allowed, hits[i].distance - collisionPadding);
+                allowed = Mathf.Min(allowed, hitBuffer[i].distance - collisionPadding);
             }
         }
 
         allowed = Mathf.Max(minDistance, allowed);
         Vector3 desiredPosition = focus + direction * allowed;
 
-        transform.position = Vector3.Lerp(
+        Vector3 smoothed = Vector3.Lerp(
             transform.position,
             desiredPosition,
             1f - Mathf.Exp(-positionDamping * dt));
+
+        // Kamera yang menabrak dinding harus ditarik masuk SEGERA. Kalau ikut diperhalus,
+        // kamera sempat meluncur menembus dinding sebelum tertahan.
+        Vector3 fromFocus = smoothed - focus;
+        float smoothedDistance = fromFocus.magnitude;
+        if (smoothedDistance > allowed && smoothedDistance > 0.0001f)
+            smoothed = focus + fromFocus / smoothedDistance * allowed;
+
+        transform.position = smoothed;
     }
 
     // ============================================================
@@ -306,8 +338,8 @@ public class CameraController : MonoBehaviour
     /// <summary>Kunci / buka kursor mouse. Dipanggil juga dari tombol Pause / UI.</summary>
     public void SetCursorLocked(bool locked)
     {
-        if (isCursorLocked == locked) return;
-
+        // Tidak ada early return: flag bisa tidak sinkron dengan kondisi kursor sebenarnya
+        // (Unity membuka kursor sendiri saat Escape / alt-tab di Editor), jadi selalu terapkan ulang.
         isCursorLocked = locked;
         Cursor.lockState = locked ? CursorLockMode.Locked : CursorLockMode.None;
         Cursor.visible = !locked;
@@ -360,6 +392,6 @@ public class CameraController : MonoBehaviour
         Gizmos.DrawWireSphere(target.position + Vector3.up * heightOffset, collisionRadius);
 
         Gizmos.color = Color.yellow;
-        Gizmos.DrawLine(target.position, target.position + transform.forward * distance);
+        Gizmos.DrawLine(target.position, target.position + transform.forward * (Application.isPlaying ? currentDistance : distance));
     }
 }

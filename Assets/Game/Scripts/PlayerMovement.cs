@@ -36,6 +36,10 @@ public enum HitResult
 ///   Parry        (Trigger) dikirim saat parry dimulai (state 'battle pose')
 ///   ParrySpeedMult (Float) pengali kecepatan state parry (otomatis)
 ///
+/// Hyperarmor: saat serangan perisai atau tahap combo terakhir sedang berjalan,
+/// pukulan musuh tidak bisa membatalkan serangan dan tidak memicu animasi gethit.
+/// Hanya HP yang berkurang. Statusnya dibaca lewat property HasHyperarmor.
+///
 /// Saran threshold transisi di Animator Controller:
 ///   idle -> walk : Speed > 0.1      walk -> idle : Speed < 0.1
 ///   walk -> run  : Speed > 0.55     run  -> walk : Speed < 0.55
@@ -296,6 +300,32 @@ public class PlayerMovement : MonoBehaviour
     [SerializeField] private UnityEvent onParrySuccess = new UnityEvent();
 
     // ============================================================
+    //  HYPERARMOR
+    // ============================================================
+    [Header("Hyperarmor")]
+    [Tooltip("Aktifkan Hyperarmor. Saat aktif, serangan yang mengenai pemain TIDAK membatalkan " +
+             "serangan yang sedang berjalan dan tidak memicu animasi gethit / stagger. " +
+             "Pemain hanya kehilangan HP. Ini yang membuat serangan perisai dan tahap akhir " +
+             "combo bisa tetap berjalan sampai selesai walaupun diserang.")]
+    [SerializeField] private bool enableHyperarmor = true;
+
+    [Tooltip("Serangan perisai punya Hyperarmor. Matikan centang ini kalau ingin perisai bisa " +
+             "dihentikan musuh seperti serangan biasa.")]
+    [SerializeField] private bool hyperarmorOnShieldAttack = true;
+
+    [Tooltip("Tahap combo yang punya Hyperarmor. 2 = hanya atack3 (stage ketiga) yang kebal. " +
+             "-1 = tidak ada tahap combo yang punya Hyperarmor.")]
+    [SerializeField, Range(-1, 4)] private int hyperarmorComboStage = 2;
+
+    [Tooltip("Beri dorongan kecil saat Hyperarmor menahan pukulan, supaya terasa fisik " +
+             "tanpa menggeser pemain jauh dari ayunan yang sedang berjalan.")]
+    [SerializeField] private bool hyperarmorKnockback = true;
+
+    [Tooltip("Dorongan kecil saat Hyperarmor menahan pukulan (meter). " +
+             "0 = tidak ada dorongan sama sekali.")]
+    [SerializeField, Range(0f, 1f)] private float hyperarmorKnockbackDistance = 0.15f;
+
+    // ============================================================
     //  ANIMASI
     // ============================================================
     [Header("Animator")]
@@ -354,6 +384,9 @@ public class PlayerMovement : MonoBehaviour
     private float parryTimer;             // waktu berjalan sejak parry dimulai
     private float parryCooldownTimer;     // sisa jeda sebelum parry berikutnya
     private float parryClipLength;        // panjang klip 'battle pose' (detik)
+
+    // Status Hyperarmor disimpan lewat property HasHyperarmor (lihat bagian PROPERTY).
+    // Nilainya selalu disegarkan oleh RefreshHyperarmor() setiap frameTickAttack().
 
     // ============================================================
     //  UNITY LIFECYCLE
@@ -521,6 +554,12 @@ public class PlayerMovement : MonoBehaviour
         }
 
         ReadInput();
+
+        // Segarkan Hyperarmor sebelum TickAttack, karena TakeHit() bisa dipanggil dari
+        // event musuh pada frame yang sama dengan frame saat serangan dimulai.
+        // Kalau baru disegarkan di akhir TickAttack(), satu frame pertama serangan
+        // bisa lolos tanpa Hyperarmor.
+        RefreshHyperarmor();
         TickAttack(dt);
 
         if (isStunned) TickStun(dt);     // saat stagger, semua kontrol dikunci
@@ -655,6 +694,10 @@ public class PlayerMovement : MonoBehaviour
             isShieldAttack = false;
         }
 
+        // Hyperarmor selalu mengikuti keberadaan serangan yang sedang berjalan,
+        // jadi langsung dimatikan kalau serangan baru saja selesai atau batal.
+        RefreshHyperarmor();
+
         // Kalau combo sudah lama tidak dipakai, mulai dari atack1 lagi.
         if (comboTimer <= 0f && !isAttacking)
             comboIndex = -1;
@@ -777,6 +820,34 @@ public class PlayerMovement : MonoBehaviour
 
         // Tempat paling umum untuk memanggil sistem damage / audio / partikel.
         onAttackHit.Invoke();
+    }
+
+    /// <summary>
+    /// Menghitung ulang status Hyperarmor dari serangan yang sedang berjalan.
+    /// Dipanggil setiap frame dari TickAttack, jadi tidak ada flag yang bisa
+    /// tertinggal nyala setelah serangan selesai atau dibatalkan.
+    ///
+    /// Hyperarmor aktif kalau:
+    ///   - Enable Hyperarmor dicentang, dan
+    ///   - sedang menyerang (isAttacking), dan
+    ///   - serangan itu salah satu yang ditandai punya armor:
+    ///       * serangan perisai        (kalau Hyperarmor On Shield Attack aktif)
+    ///       * tahap combo tertentu    (kalau tahapnya >= Hyperarmor Combo Stage)
+    /// </summary>
+    private void RefreshHyperarmor()
+    {
+        HasHyperarmor = false;
+
+        if (!enableHyperarmor || !isAttacking || isDead) return;
+
+        if (isShieldAttack)
+        {
+            HasHyperarmor = hyperarmorOnShieldAttack;
+            return;
+        }
+
+        if (hyperarmorComboStage >= 0 && comboIndex >= hyperarmorComboStage)
+            HasHyperarmor = true;
     }
 
     // ============================================================
@@ -1073,7 +1144,8 @@ public class PlayerMovement : MonoBehaviour
         GUI.Label(new Rect(20, 90, 340, 20),
             "Speed (0..1) : " + GetNormalizedSpeed().ToString("F3") + "   [walk>0.1  run>0.55]");
         GUI.Label(new Rect(20, 110, 340, 20),
-            "Grounded=" + isGrounded + "  Attack=" + isAttacking + "  Combo=" + comboIndex);
+            "Grounded=" + isGrounded + "  Attack=" + isAttacking + "  Combo=" + comboIndex
+            + "  HyperArmor=" + HasHyperarmor);
         GUI.Label(new Rect(20, 130, 340, 20), "isRunning=" + isRunning + "  Dead=" + isDead);
         GUI.Label(new Rect(20, 150, 340, 20), "RootMotion  : " + (animator != null && animator.applyRootMotion ? "AKTIF (bisa bentrok)" : "mati"));
         GUI.Label(new Rect(20, 170, 340, 20), "Dodge=" + isDodging + "  Kebal=" + IsInvincible + "  Cooldown=" + Mathf.Max(0f, dodgeCooldownTimer).ToString("F2"));
@@ -1093,7 +1165,13 @@ public class PlayerMovement : MonoBehaviour
     ///   Parried    -> pemain berhasil parry: JANGAN kurangi HP, buat PENYERANG stagger / terbuka untuk riposte.
     ///   Invincible -> pemain kebal (i-frame dodge / kebal setelah kena): tidak ada damage.
     ///   Dead       -> pemain sudah mati: abaikan.
-    /// Pada hasil Hit, karakter stagger, terdorong menjauh dari attackerPosition, dan menghadapnya.
+    /// Pada hasil Hit tanpa Hyperarmor, karakter stagger, terdorong menjauh dari
+    /// attackerPosition, dan menghadapnya.
+    ///
+    /// Pengecualian Hyperarmor: kalau HasHyperarmor true (serangan perisai atau tahap
+    /// akhir combo), hasil tetap Hit supaya HP tetap berkurang, tetapi serangan tidak
+    /// dibatalkan, animasi gethit tidak dimainkan, dan tidak ada stagger / knockback berarti.
+    /// Kematian tetap normal: HP yang habis akan memicu PlayDeath() lewat Health.
     /// </summary>
     public HitResult TakeHit(Vector3 attackerPosition)
     {
@@ -1122,7 +1200,30 @@ public class PlayerMovement : MonoBehaviour
         // 2) Kebal (i-frame dodge atau kebal setelah terkena serangan).
         if (IsInvincible) return HitResult.Invincible;
 
-        // 3) Serangan kena.
+        // 3) Hyperarmor: serangan tertentu tidak bisa membatalkan serangan pemain.
+        //    Yang terjadi cuma pengurangan HP (dilakukan pemanggil lewat Health),
+        //    tanpa membatalkan serangan, tanpa animasi gethit, tanpa stagger, dan
+        //    tanpa knockback berarti.
+        //    Parry tetap didahulukan karena parry di atas sudah dicek lebih dulu.
+        if (HasHyperarmor)
+        {
+            // Dorongan kecil supaya pukulan terasa fisik, tapi tidak sampai menggeser
+            // posisi berarti. Satu kali geseran langsung (impuls), bukan kecepatan
+            // per frame, dan sengaja tidak menyentuh horizontalVelocity yang sedang
+            // dipakai gerak serangan supaya ayunan tidak terganggu.
+            if (hyperarmorKnockback && hyperarmorKnockbackDistance > 0f && controller != null && controller.enabled)
+                controller.Move(away * hyperarmorKnockbackDistance);
+
+            // Event Hit tetap dipanggil supaya HP bar, suara, dan efek darah bereaksi.
+            onHit.Invoke();
+
+            // Penting: kembalikan Hit (bukan Invincible). Pemanggil hanya mengurangi HP
+            // kalau hasil Hit, jadi kalau ini mengembalikan Invincible, HP tidak akan
+            // berkurang sama sekali. Kematian tetap bisa terjadi lewat Health.TakeDamage.
+            return HitResult.Hit;
+        }
+
+        // 4) Serangan kena (tanpa Hyperarmor): stagger + knockback seperti biasa.
         hitKnockbackDirection = away;
 
         // Hadap penyerang supaya animasi gethit terlihat wajar.
@@ -1180,6 +1281,7 @@ public class PlayerMovement : MonoBehaviour
         isDodging = false;
         isStunned = false;
         isParrying = false;
+        HasHyperarmor = false;   // Hyperarmor tidak berlaku kalau karakter sudah mati
         bufferTimer = 0f;
         horizontalVelocity = Vector3.zero;
         verticalVelocity = 0f;
@@ -1208,6 +1310,7 @@ public class PlayerMovement : MonoBehaviour
         isStunned = false;
         isParrying = false;
         isShieldAttack = false;
+        HasHyperarmor = false;
         hitGraceTimer = 0f;
         parryCooldownTimer = 0f;
         dodgeCooldownTimer = 0f;
@@ -1268,9 +1371,31 @@ public class PlayerMovement : MonoBehaviour
     public bool IsAttacking => isAttacking;
     public bool IsDodging => isDodging;
 
+    /// <summary>Stage combo yang sedang menyerang (0 = atack1, 1 = atack2, 2 = atack3). Dipakai saat event onAttackHit.</summary>
+    public int CurrentComboIndex => comboIndex;
+
+    /// <summary>True kalau serangan yang sedang berjalan adalah serangan perisai (bukan combo biasa).</summary>
+    public bool IsCurrentAttackShield => isAttacking && isShieldAttack;
+
     /// <summary>True selama i-frame dodge atau kebal setelah terkena serangan. Cukup panggil TakeHit(); ia sudah mengecek ini.</summary>
     public bool IsInvincible =>
         (isDodging && dodgeTimer >= invincibleStart && dodgeTimer <= invincibleEnd) || hitGraceTimer > 0f;
+
+    /// <summary>
+    /// Titik acuan serangan saat ini: posisi hitPoint kalau diisi, kalau kosong
+    /// memakai depan karakter + attackRange. Dipakai PlayerAttack untuk cek area musuh
+    /// dan menggambar gizmo, supaya titik damage sama persis dengan titik efek.
+    /// </summary>
+    public Vector3 HitPointPosition => hitPoint != null
+        ? hitPoint.position
+        : transform.position + transform.forward * attackRange;
+
+    /// <summary>
+    /// True kalau serangan yang sedang berjalan punya Hyperarmor. Selama nilainya true,
+    /// TakeHit() tidak akan membatalkan serangan, tidak memutar gethit, dan tidak
+    /// memberi stagger: hanya HP yang berkurang.
+    /// </summary>
+    public bool HasHyperarmor { get; private set; }
 
     public bool IsStunned => isStunned;
     public bool IsShieldAttacking => isShieldAttack;
