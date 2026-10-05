@@ -261,7 +261,7 @@ MonoBehaviour:
   m_EditorClassIdentifier: Assembly-CSharp::PlayerMovement
   animator: {fileID: 319683458}
   cameraTransform: {fileID: 330585546}
-  disableRootMotion: 1
+  disableRootMotion: 0
   walkSpeed: 2.2
   runSpeed: 5.5
   acceleration: 22
@@ -272,6 +272,9 @@ MonoBehaviour:
   gravity: -24
   groundStickForce: -4
   attackDuration: 0.45
+  useClipLengthForAttack: 1
+  attackUnlockAt: 0.85
+  useAnimatorStateForAttack: 1
   hitDelay: 0.15
   comboLength: 3
   comboResetTime: 0.9
@@ -297,8 +300,35 @@ MonoBehaviour:
   dodgeCooldown: 0.15
   dodgeCancelsAttack: 0
   fallbackClipLength: 2.458
+  hitStunDuration: 0.6
+  hitKnockbackDistance: 0.8
+  hitInvincibleTime: 0.9
+  faceAttackerOnHit: 1
+  fallbackHitClipLength: 1
+  onHit:
+    m_PersistentCalls:
+      m_Calls: []
+  shieldAttackDuration: 0.8
+  shieldHitDelay: 0.3
+  shieldHitPoint: {fileID: 0}
+  shieldAttackRange: 1.2
+  shieldHitEffectPrefab: {fileID: 0}
+  fallbackShieldClipLength: 1
+  onShieldAttackHit:
+    m_PersistentCalls:
+      m_Calls: []
+  parryDuration: 0.7
+  parryWindowStart: 0.05
+  parryWindowEnd: 0.3
+  parrySuccessRecovery: 0.15
+  parrySuccessInvincibleTime: 0.4
+  parryCooldown: 0.3
+  fallbackParryClipLength: 1
+  onParrySuccess:
+    m_PersistentCalls:
+      m_Calls: []
   speedDampTime: 0.12
-  showDebugInfo: 0
+  showDebugInfo: 1
 --- !u!143 &319683461
 CharacterController:
   m_ObjectHideFlags: 0

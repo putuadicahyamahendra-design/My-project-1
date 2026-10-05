@@ -5,6 +5,15 @@ using UnityEngine.Events;
 using UnityEngine.InputSystem;
 #endif
 
+/// <summary>Hasil dari PlayerMovement.TakeHit(): memberi tahu penyerang apa yang terjadi.</summary>
+public enum HitResult
+{
+    Hit,         // serangan kena: kurangi HP pemain
+    Parried,     // pemain berhasil parry: tidak ada damage, penyerang sebaiknya stagger
+    Invincible,  // pemain kebal (i-frame dodge / kebal setelah kena): tidak ada damage
+    Dead         // pemain sudah mati: abaikan
+}
+
 /// <summary>
 /// Pergerakan karakter 3D berbasis CharacterController (WASD, lari, lompat, serang/combo).
 /// Dibuat untuk karakter "Crusader tank" dengan Animator Controller bawaannya.
@@ -20,6 +29,12 @@ using UnityEngine.InputSystem;
 ///   Die          (Trigger) dikirim saat karakter mati
 ///   Dodge        (Trigger) dikirim saat side step dimulai
 ///   DodgeSpeedMult (Float) pengali kecepatan state 'side step' (diisi otomatis oleh skrip)
+///   Hit          (Trigger) dikirim saat karakter terkena serangan (stagger)
+///   HitSpeedMult (Float)   pengali kecepatan state 'gethit' (diisi otomatis oleh skrip)
+///   ShieldAttack (Trigger) dikirim saat serangan perisai dimulai
+///   ShieldAttackSpeedMult (Float) pengali kecepatan state serangan perisai (otomatis)
+///   Parry        (Trigger) dikirim saat parry dimulai (state 'battle pose')
+///   ParrySpeedMult (Float) pengali kecepatan state parry (otomatis)
 ///
 /// Saran threshold transisi di Animator Controller:
 ///   idle -> walk : Speed > 0.1      walk -> idle : Speed < 0.1
@@ -31,6 +46,8 @@ using UnityEngine.InputSystem;
 ///   Space        : lompat
 ///   Klik kiri    : serang (tekan berulang untuk combo)
 ///   Left Ctrl    : side step / dodge
+///   Klik kanan   : serangan perisai (shield attack)
+///   Q            : parry (tekan tepat sebelum serangan musuh mengenai)
 /// </summary>
 [RequireComponent(typeof(CharacterController))]
 [DisallowMultipleComponent]
@@ -49,6 +66,12 @@ public class PlayerMovement : MonoBehaviour
     private static readonly int DieHash = Animator.StringToHash("Die");
     private static readonly int DodgeHash = Animator.StringToHash("Dodge");
     private static readonly int DodgeSpeedMultHash = Animator.StringToHash("DodgeSpeedMult");
+    private static readonly int HitHash = Animator.StringToHash("Hit");
+    private static readonly int HitSpeedMultHash = Animator.StringToHash("HitSpeedMult");
+    private static readonly int ShieldAttackHash = Animator.StringToHash("ShieldAttack");
+    private static readonly int ShieldAttackSpeedMultHash = Animator.StringToHash("ShieldAttackSpeedMult");
+    private static readonly int ParryHash = Animator.StringToHash("Parry");
+    private static readonly int ParrySpeedMultHash = Animator.StringToHash("ParrySpeedMult");
 
     // ============================================================
     //  REFERENSI
@@ -106,6 +129,18 @@ public class PlayerMovement : MonoBehaviour
     [Header("Serangan")]
     [Tooltip("Durasi satu animasi serang (detik). Karakter terkunci selama ini.")]
     [SerializeField, Range(0.1f, 2f)] private float attackDuration = 0.45f;
+
+    [Tooltip("Kalau true, lama kunci serangan mengikuti panjang klip atack1/atack2/atack3 di Animator, " +
+             "jadi animasi tidak terpotong saat klik berulang. Attack Duration hanya dipakai kalau klipnya tidak ditemukan.")]
+    [SerializeField] private bool useClipLengthForAttack = true;
+
+    [Tooltip("Bagian animasi (0..1) yang harus selesai sebelum serangan berikutnya boleh dimulai. " +
+             "1 = animasi tuntas sepenuhnya, 0.85 = boleh disambung di 85% (combo lebih lincah tapi tetap utuh).")]
+    [SerializeField, Range(0.3f, 1f)] private float attackUnlockAt = 0.85f;
+
+    [Tooltip("Kalau true, kunci serangan dibuka berdasarkan kemajuan animasi state atack1/atack2/atack3 yang SEDANG berjalan di Animator " +
+             "(otomatis mengikuti Speed state dan transisi). Kalau false, atau state-nya tidak ditemukan, dipakai hitungan waktu dari panjang klip.")]
+    [SerializeField] private bool useAnimatorStateForAttack = true;
 
     [Tooltip("Jeda sebelum efek/damage aktif, pas di tengah ayunan senjata.")]
     [SerializeField, Range(0f, 1f)] private float hitDelay = 0.15f;
@@ -182,6 +217,85 @@ public class PlayerMovement : MonoBehaviour
     [SerializeField, Range(0.2f, 5f)] private float fallbackClipLength = 2.458f;
 
     // ============================================================
+    //  GET HIT (STAGGER)
+    // ============================================================
+    [Header("Get Hit (Stagger)")]
+    [Tooltip("Lama karakter terkunci (tidak bisa gerak/serang/dodge) setelah terkena serangan (detik). " +
+             "Klip 'gethit' dipercepat/diperlambat otomatis supaya pas dengan durasi ini.")]
+    [SerializeField, Range(0.2f, 2f)] private float hitStunDuration = 0.6f;
+
+    [Tooltip("Jarak karakter terdorong menjauh dari penyerang (meter). Isi 0 untuk mematikan knockback.")]
+    [SerializeField, Range(0f, 3f)] private float hitKnockbackDistance = 0.8f;
+
+    [Tooltip("Lama kebal setelah terkena serangan, dihitung dari saat kena (detik). " +
+             "Mencegah karakter di-stunlock terus-menerus. Harus >= Hit Stun Duration.")]
+    [SerializeField, Range(0f, 3f)] private float hitInvincibleTime = 0.9f;
+
+    [Tooltip("Kalau true, badan langsung menghadap penyerang saat kena, supaya animasi gethit terlihat benar.")]
+    [SerializeField] private bool faceAttackerOnHit = true;
+
+    [Tooltip("Panjang klip 'gethit' (detik), dipakai kalau klipnya tidak ditemukan otomatis di Animator Controller.")]
+    [SerializeField, Range(0.2f, 5f)] private float fallbackHitClipLength = 1f;
+
+    [Tooltip("Dipanggil saat serangan benar-benar mengenai pemain (tidak kebal). Hubungkan ke HP, audio, efek layar.")]
+    [SerializeField] private UnityEvent onHit = new UnityEvent();
+
+    // ============================================================
+    //  SERANGAN PERISAI (SHIELD ATTACK)
+    // ============================================================
+    [Header("Serangan Perisai (Shield Attack)")]
+    [Tooltip("Durasi total serangan perisai (detik). Karakter terkunci selama ini. " +
+             "Klip animasinya dipercepat/diperlambat otomatis supaya pas.")]
+    [SerializeField, Range(0.2f, 2f)] private float shieldAttackDuration = 0.8f;
+
+    [Tooltip("Jeda sebelum benturan perisai aktif (detik), pas saat perisai menghantam.")]
+    [SerializeField, Range(0f, 1.5f)] private float shieldHitDelay = 0.3f;
+
+    [Tooltip("Titik acuan benturan perisai (mis. objek di perisai). Kalau kosong pakai depan karakter + Shield Attack Range.")]
+    [SerializeField] private Transform shieldHitPoint = null;
+
+    [Tooltip("Jarak benturan dari karakter kalau Shield Hit Point kosong.")]
+    [SerializeField, Range(0.1f, 5f)] private float shieldAttackRange = 1.2f;
+
+    [Tooltip("Prefab efek saat perisai membentur. Boleh kosong.")]
+    [SerializeField] private GameObject shieldHitEffectPrefab = null;
+
+    [Tooltip("Panjang klip serangan perisai (detik), dipakai kalau klipnya tidak ditemukan otomatis di Animator Controller.")]
+    [SerializeField, Range(0.2f, 5f)] private float fallbackShieldClipLength = 1f;
+
+    [Tooltip("Dipanggil saat perisai membentur: cek musuh di area, beri damage / stagger, mainkan suara.")]
+    [SerializeField] private UnityEvent onShieldAttackHit = new UnityEvent();
+
+    // ============================================================
+    //  PARRY (BATTLE POSE)
+    // ============================================================
+    [Header("Parry (Battle Pose)")]
+    [Tooltip("Durasi total parry (detik), termasuk pemulihan. Setelah jendela parry lewat, karakter masih terkunci " +
+             "dan rentan sampai durasi ini habis.")]
+    [SerializeField, Range(0.3f, 2f)] private float parryDuration = 0.7f;
+
+    [Tooltip("Detik (dari awal parry) kapan jendela parry mulai aktif.")]
+    [SerializeField, Range(0f, 1f)] private float parryWindowStart = 0.05f;
+
+    [Tooltip("Detik (dari awal parry) kapan jendela parry berakhir. Makin lebar = makin mudah.")]
+    [SerializeField, Range(0.05f, 1.5f)] private float parryWindowEnd = 0.3f;
+
+    [Tooltip("Kalau parry berhasil, sisa pemulihan dipersingkat jadi sekian detik supaya bisa langsung membalas (riposte).")]
+    [SerializeField, Range(0f, 0.8f)] private float parrySuccessRecovery = 0.15f;
+
+    [Tooltip("Lama kebal setelah parry berhasil (detik), supaya serangan beruntun tidak langsung menembus.")]
+    [SerializeField, Range(0f, 2f)] private float parrySuccessInvincibleTime = 0.4f;
+
+    [Tooltip("Jeda setelah parry selesai sebelum bisa parry lagi (detik). Mencegah spam tombol.")]
+    [SerializeField, Range(0f, 3f)] private float parryCooldown = 0.3f;
+
+    [Tooltip("Panjang klip 'battle pose' (detik), dipakai kalau klipnya tidak ditemukan otomatis di Animator Controller.")]
+    [SerializeField, Range(0.2f, 5f)] private float fallbackParryClipLength = 1f;
+
+    [Tooltip("Dipanggil saat parry berhasil: mainkan suara 'clang', percikan api, hit-stop, dll.")]
+    [SerializeField] private UnityEvent onParrySuccess = new UnityEvent();
+
+    // ============================================================
     //  ANIMASI
     // ============================================================
     [Header("Animator")]
@@ -221,6 +335,26 @@ public class PlayerMovement : MonoBehaviour
     private Vector3 dodgeDirection;       // arah geser dunia (dikunci selama dodge)
     private float dodgeClipLength;        // panjang klip 'side step' (detik)
 
+    private bool isStunned;               // sedang stagger setelah terkena serangan
+    private float hitTimer;               // waktu berjalan sejak terkena serangan
+    private float hitGraceTimer;          // sisa waktu kebal setelah terkena serangan
+    private Vector3 hitKnockbackDirection;// arah dorongan (menjauh dari penyerang)
+    private float hitClipLength;          // panjang klip 'gethit' (detik)
+
+    private bool isShieldAttack;          // serangan yang sedang berjalan adalah serangan perisai
+    private bool bufferedShield;          // input yang tersimpan di buffer adalah serangan perisai
+    private float shieldClipLength;       // panjang klip serangan perisai (detik)
+    private readonly float[] comboClipLengths = new float[5];   // panjang klip atack1..atack5 (detik, -1 = tidak ditemukan)
+    private int attackStateHash;          // hash nama state serangan combo yang sedang dimainkan (atack1/2/3)
+    private bool attackDrivenByAnimator;  // kunci serangan dibuka oleh kemajuan animasi, bukan timer
+    private bool attackStateEntered;      // Animator sudah masuk ke state serangan
+    private float attackElapsed;          // waktu sejak serangan combo dimulai
+
+    private bool isParrying;
+    private float parryTimer;             // waktu berjalan sejak parry dimulai
+    private float parryCooldownTimer;     // sisa jeda sebelum parry berikutnya
+    private float parryClipLength;        // panjang klip 'battle pose' (detik)
+
     // ============================================================
     //  UNITY LIFECYCLE
     // ============================================================
@@ -240,6 +374,9 @@ public class PlayerMovement : MonoBehaviour
         runSpeed = Mathf.Max(runSpeed, walkSpeed + 0.1f);   // lari harus lebih cepat dari jalan
         gravity = Mathf.Min(gravity, -0.1f);               // gravitasi positif membuat lompat jadi NaN
         invincibleEnd = Mathf.Max(invincibleEnd, invincibleStart + 0.01f);
+        hitInvincibleTime = Mathf.Max(hitInvincibleTime, hitStunDuration);   // kebal minimal selama stagger
+        parryWindowEnd = Mathf.Max(parryWindowEnd, parryWindowStart + 0.01f);
+        parryDuration = Mathf.Max(parryDuration, parryWindowEnd);           // jendela parry harus muat di durasi
     }
 
     private void Awake()
@@ -259,6 +396,17 @@ public class PlayerMovement : MonoBehaviour
         }
 
         dodgeClipLength = FindClipLength("side step", fallbackClipLength);
+
+        // Nama klip bisa "gethit" atau "get hit".
+        hitClipLength = FindClipLength("gethit", -1f);
+        if (hitClipLength < 0f) hitClipLength = FindClipLength("get hit", fallbackHitClipLength);
+
+        shieldClipLength = FindClipLength(new[] { "atack shield", "atack_shield", "attack shield", "shield" }, fallbackShieldClipLength);
+        parryClipLength = FindClipLength(new[] { "battle poze", "battle pose", "battle" }, fallbackParryClipLength);
+
+        // Panjang klip combo (atack1, atack2, ...) supaya kunci serangan tidak memotong animasi.
+        for (int i = 0; i < comboClipLengths.Length; i++)
+            comboClipLengths[i] = FindClipLength(new[] { "atack" + (i + 1), "attack" + (i + 1) }, -1f);
 
         ValidateAnimatorSetup();
     }
@@ -288,7 +436,8 @@ public class PlayerMovement : MonoBehaviour
         string[] required =
         {
             "Speed", "Horizontal", "Vertical", "Grounded",
-            "Jump", "Attack", "AttackIndex", "Die", "Dodge", "DodgeSpeedMult"
+            "Jump", "Attack", "AttackIndex", "Die", "Dodge", "DodgeSpeedMult", "Hit", "HitSpeedMult",
+            "ShieldAttack", "ShieldAttackSpeedMult", "Parry", "ParrySpeedMult"
         };
 
         var existing = new System.Collections.Generic.HashSet<string>();
@@ -320,6 +469,17 @@ public class PlayerMovement : MonoBehaviour
         return fallback;
     }
 
+    /// <summary>Versi beberapa kata kunci: dicoba berurutan, yang pertama cocok dipakai.</summary>
+    private float FindClipLength(string[] keywords, float fallback)
+    {
+        foreach (string keyword in keywords)
+        {
+            float length = FindClipLength(keyword, -1f);
+            if (length >= 0f) return length;
+        }
+        return fallback;
+    }
+
     private void Start()
     {
         if (animator == null) return;
@@ -335,6 +495,12 @@ public class PlayerMovement : MonoBehaviour
         animator.ResetTrigger(DieHash);
         animator.ResetTrigger(DodgeHash);
         animator.SetFloat(DodgeSpeedMultHash, 1f);
+        animator.ResetTrigger(HitHash);
+        animator.SetFloat(HitSpeedMultHash, 1f);
+        animator.ResetTrigger(ShieldAttackHash);
+        animator.SetFloat(ShieldAttackSpeedMultHash, 1f);
+        animator.ResetTrigger(ParryHash);
+        animator.SetFloat(ParrySpeedMultHash, 1f);
     }
 
     private void Update()
@@ -342,6 +508,8 @@ public class PlayerMovement : MonoBehaviour
         float dt = Time.deltaTime;
         jumpGraceTimer -= dt;      // hitung mundur masa tunggu setelah lompat
         dodgeCooldownTimer -= dt;  // hitung mundur jeda antar dodge
+        hitGraceTimer -= dt;       // hitung mundur kebal setelah terkena serangan
+        parryCooldownTimer -= dt;  // hitung mundur jeda antar parry
 
         if (isDead)
         {
@@ -355,7 +523,9 @@ public class PlayerMovement : MonoBehaviour
         ReadInput();
         TickAttack(dt);
 
-        if (isDodging) TickDodge(dt);   // saat dodge, gerak biasa dikunci
+        if (isStunned) TickStun(dt);     // saat stagger, semua kontrol dikunci
+        else if (isDodging) TickDodge(dt);    // saat dodge, gerak biasa dikunci
+        else if (isParrying) TickParry(dt);    // saat parry, berdiri di tempat
         else TickMovement(dt);
 
         PushToAnimator(dt);
@@ -370,6 +540,8 @@ public class PlayerMovement : MonoBehaviour
         bool jumpPressed = false;
         bool attackPressed = false;
         bool dodgePressed = false;
+        bool shieldPressed = false;
+        bool parryPressed = false;
 
         // Saat pause / kursor bebas, semua input diabaikan supaya klik di UI
         // atau di jendela Editor tidak membuat karakter menyerang atau berjalan.
@@ -391,11 +563,15 @@ public class PlayerMovement : MonoBehaviour
                 isRunning = kb.leftShiftKey.isPressed || kb.rightShiftKey.isPressed;
                 jumpPressed = kb.spaceKey.wasPressedThisFrame;
                 dodgePressed = kb.leftCtrlKey.wasPressedThisFrame;
+                parryPressed = kb.qKey.wasPressedThisFrame;
             }
 
             Mouse mouse = Mouse.current;
             if (mouse != null)
+            {
                 attackPressed = mouse.leftButton.wasPressedThisFrame;
+                shieldPressed = mouse.rightButton.wasPressedThisFrame;
+            }
 
 #elif ENABLE_LEGACY_INPUT_MANAGER
             // --- Input Manager lama ---
@@ -403,7 +579,9 @@ public class PlayerMovement : MonoBehaviour
             isRunning     = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
             jumpPressed   = Input.GetButtonDown("Jump");
             dodgePressed  = Input.GetKeyDown(KeyCode.LeftControl);
+            parryPressed  = Input.GetKeyDown(KeyCode.Q);
             attackPressed = Input.GetMouseButtonDown(0);
+            shieldPressed = Input.GetMouseButtonDown(1);
 #else
             Debug.LogWarning("[PlayerMovement] Tidak ada Input Handler aktif. Buka Edit > Project Settings > Player > Active Input Handling.");
 #endif
@@ -422,9 +600,14 @@ public class PlayerMovement : MonoBehaviour
         // ---- Side step ----
         if (dodgePressed) TryDodge();
 
+        // ---- Parry ----
+        if (parryPressed) TryParry();
+
         // ---- Buffer input serang ----
         bufferTimer = Mathf.Max(0f, bufferTimer - Time.deltaTime);
-        if (attackPressed) bufferTimer = inputBufferTime;
+        // Input terakhir yang ditekan menang: klik kiri = serangan biasa, klik kanan = serangan perisai.
+        if (attackPressed) { bufferTimer = inputBufferTime; bufferedShield = false; }
+        if (shieldPressed) { bufferTimer = inputBufferTime; bufferedShield = true; }
     }
 
     private void TryJump()
@@ -432,6 +615,8 @@ public class PlayerMovement : MonoBehaviour
         if (!controller.isGrounded) return;
         if (isAttacking) return;
         if (isDodging) return;
+        if (isStunned) return;
+        if (isParrying) return;
 
         // v = sqrt(2 * g * h)  -> menghasilkan tinggi lompat persis jumpHeight.
         verticalVelocity = Mathf.Sqrt(jumpHeight * -2f * gravity);
@@ -455,21 +640,34 @@ public class PlayerMovement : MonoBehaviour
             if (hitCountdown <= 0f)
             {
                 hitFired = true;
-                FireHit();
+                if (isShieldAttack) FireShieldHit();
+                else FireHit();
             }
         }
 
-        if (attackTimer <= 0f) isAttacking = false;
+        // Serangan combo yang dikunci oleh animasi: buka kunci saat animasi cukup maju.
+        if (isAttacking && !isShieldAttack && attackDrivenByAnimator && animator != null)
+            UpdateAnimatorDrivenAttackLock(dt);
+
+        if (attackTimer <= 0f)
+        {
+            isAttacking = false;
+            isShieldAttack = false;
+        }
 
         // Kalau combo sudah lama tidak dipakai, mulai dari atack1 lagi.
         if (comboTimer <= 0f && !isAttacking)
             comboIndex = -1;
 
         // Ada input serang tersimpan di buffer -> jalankan.
-        if (!isAttacking && bufferTimer > 0f)
+        // Antrean baru dijalankan kalau karakter bebas. Tanpa pengecekan ini, klik yang masuk saat
+        // dodge / stagger / parry langsung terbuang padahal seharusnya menunggu di buffer.
+        bool busy = isDodging || isStunned || isParrying;
+        if (!isAttacking && !busy && bufferTimer > 0f)
         {
             bufferTimer = 0f;
-            PerformAttack();
+            if (bufferedShield) PerformShieldAttack();
+            else PerformAttack();
         }
     }
 
@@ -479,20 +677,89 @@ public class PlayerMovement : MonoBehaviour
         if (isDead) return;
         if (isAttacking) return;      // serangan tidak boleh menimpa dirinya sendiri
         if (isDodging) return;        // tidak bisa menyerang saat dodge (input tetap masuk buffer)
+        if (isStunned) return;        // tidak bisa menyerang saat stagger (input tetap masuk buffer)
+        if (isParrying) return;       // tidak bisa menyerang saat parry (input tetap masuk buffer)
         if (comboLength <= 0) return; // serangan dimatikan
 
         comboIndex = (comboIndex + 1) % comboLength;
-        comboTimer = comboResetTime;
-        attackTimer = attackDuration;
+        // Lama kunci serangan (cadangan berbasis waktu): ikuti panjang klip.
+        float lockTime = attackDuration;
+        if (useClipLengthForAttack && comboIndex < comboClipLengths.Length && comboClipLengths[comboIndex] > 0f)
+            lockTime = comboClipLengths[comboIndex] * attackUnlockAt;
+
+        // Kalau state serangan ada di Animator, kunci dibuka oleh kemajuan animasi yang sebenarnya,
+        // jadi tidak ada lagi selisih antara timer script dan animasi yang terlihat.
+        attackDrivenByAnimator = false;
+        if (useAnimatorStateForAttack && animator != null)
+        {
+            int stateHash = Animator.StringToHash("atack" + (comboIndex + 1));
+            if (!animator.HasState(0, stateHash))
+                stateHash = Animator.StringToHash("attack" + (comboIndex + 1));
+
+            if (animator.HasState(0, stateHash))
+            {
+                attackDrivenByAnimator = true;
+                attackStateHash = stateHash;
+                attackStateEntered = false;
+                attackElapsed = 0f;
+            }
+        }
+
+        if (attackDrivenByAnimator)
+        {
+            attackTimer = 5f;               // batas aman saja; kunci dibuka lebih awal oleh animasi
+            comboTimer = comboResetTime;   // dihitung ulang tepat saat kunci dibuka
+        }
+        else
+        {
+            // Jendela combo dihitung dari SELESAINYA serangan (kunci serangan + comboResetTime).
+            comboTimer = lockTime + comboResetTime;
+            attackTimer = lockTime;
+        }
         hitCountdown = hitDelay;
         hitFired = false;
         isAttacking = true;
+        isShieldAttack = false;
 
         if (animator != null)
         {
             // Index dulu, baru trigger, supaya Animator memilih atack1 / atack2 / atack3 yang benar.
             animator.SetInteger(AttackIndexHash, comboIndex);
             animator.SetTrigger(AttackHash);
+        }
+    }
+
+    /// <summary>
+    /// Membuka kunci serangan combo berdasarkan kemajuan animasi state atack yang sedang dimainkan.
+    /// Dibuka saat normalizedTime state mencapai attackUnlockAt, atau saat Animator sudah pindah ke state lain.
+    /// </summary>
+    private void UpdateAnimatorDrivenAttackLock(float dt)
+    {
+        attackElapsed += dt;
+
+        AnimatorStateInfo current = animator.GetCurrentAnimatorStateInfo(0);
+        bool inTransition = animator.IsInTransition(0);
+        bool currentIsAttack = current.shortNameHash == attackStateHash;
+        bool nextIsAttack = inTransition && animator.GetNextAnimatorStateInfo(0).shortNameHash == attackStateHash;
+
+        if (currentIsAttack || nextIsAttack) attackStateEntered = true;
+
+        // Animator belum sempat masuk ke state serangan: tunggu sebentar, lalu menyerah
+        // supaya karakter tidak terkunci selamanya (mis. transisi Any State -> atack belum dibuat).
+        if (!attackStateEntered)
+        {
+            if (attackElapsed > 0.5f) attackTimer = 0f;
+            return;
+        }
+
+        bool finished = currentIsAttack
+            ? current.normalizedTime >= attackUnlockAt   // animasi sudah cukup maju
+            : !nextIsAttack;                              // sudah pindah ke state lain (mis. kembali ke idle)
+
+        if (finished)
+        {
+            attackTimer = 0f;               // buka kunci serangan
+            comboTimer = comboResetTime;    // jendela combo mulai dihitung dari sekarang
         }
     }
 
@@ -517,7 +784,7 @@ public class PlayerMovement : MonoBehaviour
     // ============================================================
     private void TryDodge()
     {
-        if (isDead || isDodging) return;
+        if (isDead || isDodging || isStunned || isParrying) return;
         if (dodgeCooldownTimer > 0f) return;
         if (!controller.isGrounded) return;
 
@@ -527,9 +794,14 @@ public class PlayerMovement : MonoBehaviour
 
             // Batalkan serangan yang sedang berjalan.
             isAttacking = false;
+            isShieldAttack = false;
             attackTimer = 0f;
             bufferTimer = 0f;
-            if (animator != null) animator.ResetTrigger(AttackHash);
+            if (animator != null)
+            {
+                animator.ResetTrigger(AttackHash);
+                animator.ResetTrigger(ShieldAttackHash);
+            }
         }
 
         isDodging = true;
@@ -566,6 +838,106 @@ public class PlayerMovement : MonoBehaviour
             isDodging = false;
             dodgeCooldownTimer = dodgeCooldown;
             horizontalVelocity = Vector3.zero;
+        }
+    }
+
+    // ============================================================
+    //  2c. GET HIT (STAGGER)
+    // ============================================================
+    private void TickStun(float dt)
+    {
+        hitTimer += dt;
+        float t = Mathf.Clamp01(hitTimer / hitStunDuration);
+
+        // Dorongan menurun linear sampai 0, jadi total jarak = hitKnockbackDistance.
+        float speed = 2f * hitKnockbackDistance / hitStunDuration * (1f - t);
+        horizontalVelocity = hitKnockbackDirection * speed;
+
+        // Badan tidak diputar dan tidak ada input selama stagger.
+        ApplyGravityAndMove(dt);
+
+        if (hitTimer >= hitStunDuration)
+        {
+            isStunned = false;
+            horizontalVelocity = Vector3.zero;
+        }
+    }
+
+    // ============================================================
+    //  2d. SERANGAN PERISAI (SHIELD ATTACK)
+    // ============================================================
+    /// <summary>Mulai serangan perisai. Memakai kunci serangan yang sama dengan combo (tidak bisa tumpang tindih).</summary>
+    public void PerformShieldAttack()
+    {
+        if (isDead || isAttacking) return;
+        if (isDodging || isStunned || isParrying) return;
+
+        // Serangan perisai memutus rantai combo.
+        comboIndex = -1;
+        comboTimer = 0f;
+
+        attackTimer = shieldAttackDuration;
+        hitCountdown = shieldHitDelay;
+        hitFired = false;
+        isAttacking = true;
+        isShieldAttack = true;
+
+        if (animator != null)
+        {
+            // Sesuaikan kecepatan klip dengan durasi serangan.
+            animator.SetFloat(ShieldAttackSpeedMultHash, shieldClipLength / shieldAttackDuration);
+            animator.SetTrigger(ShieldAttackHash);
+        }
+    }
+
+    private void FireShieldHit()
+    {
+        Vector3 position = shieldHitPoint != null
+            ? shieldHitPoint.position
+            : transform.position + transform.forward * shieldAttackRange;
+
+        if (shieldHitEffectPrefab != null)
+        {
+            GameObject fx = Instantiate(shieldHitEffectPrefab, position, Quaternion.LookRotation(transform.forward));
+            Destroy(fx, hitEffectLifetime);
+        }
+
+        // Tempat memanggil cek musuh di area, damage / stagger, dan suara benturan.
+        onShieldAttackHit.Invoke();
+    }
+
+    // ============================================================
+    //  2e. PARRY (BATTLE POSE)
+    // ============================================================
+    private void TryParry()
+    {
+        if (isDead || isParrying || isStunned || isDodging || isAttacking) return;
+        if (parryCooldownTimer > 0f) return;
+        if (!controller.isGrounded) return;
+
+        isParrying = true;
+        parryTimer = 0f;
+        bufferTimer = 0f;   // buang antrean serangan lama
+
+        if (animator != null)
+        {
+            animator.SetFloat(ParrySpeedMultHash, parryClipLength / parryDuration);
+            animator.SetTrigger(ParryHash);
+        }
+    }
+
+    private void TickParry(float dt)
+    {
+        parryTimer += dt;
+
+        // Berdiri di tempat selama parry (direm cepat), arah hadap terkunci.
+        horizontalVelocity = Vector3.MoveTowards(horizontalVelocity, Vector3.zero, deceleration * dt);
+        ApplyGravityAndMove(dt);
+
+        if (parryTimer >= parryDuration)
+        {
+            isParrying = false;
+            parryCooldownTimer = parryCooldown;
         }
     }
 
@@ -646,13 +1018,13 @@ public class PlayerMovement : MonoBehaviour
         if (animator == null) return;
 
         // Saat dodge, Speed dikirim 0 supaya transisi idle/walk/run tidak ikut terpicu.
-        float speed01 = isDodging ? 0f : GetNormalizedSpeed();
+        float speed01 = (isDodging || isStunned || isParrying) ? 0f : GetNormalizedSpeed();
         animator.SetFloat(SpeedHash, speed01, speedDampTime, dt);
         animator.SetBool(GroundedHash, isGrounded && jumpGraceTimer <= 0f);
 
         // Arah gerak dalam ruang lokal karakter (untuk blend tree 8 arah).
         Vector3 localDirection = Vector3.zero;
-        if (!isDodging && horizontalVelocity.sqrMagnitude > 0.01f)
+        if (!isDodging && !isStunned && !isParrying && horizontalVelocity.sqrMagnitude > 0.01f)
             localDirection = transform.InverseTransformDirection(horizontalVelocity.normalized);
 
         animator.SetFloat(HorizontalHash, localDirection.x, speedDampTime, dt);
@@ -691,7 +1063,7 @@ public class PlayerMovement : MonoBehaviour
                           : animator.IsInTransition(0) ? "TRANSISI..."
                           : "OK";
 
-        GUI.Box(new Rect(10, 10, 360, 185), "PlayerMovement Debug");
+        GUI.Box(new Rect(10, 10, 360, 245), "PlayerMovement Debug");
         GUI.Label(new Rect(20, 30, 340, 20), "Animator     : " + animStatus);
         GUI.Label(new Rect(20, 50, 340, 20), "Input        : " + (inputBlocked ? "DIBLOKIR (kursor bebas / pause)" : "aktif")
                                            + "  WASD=" + moveInput.ToString("F2"));
@@ -705,11 +1077,98 @@ public class PlayerMovement : MonoBehaviour
         GUI.Label(new Rect(20, 130, 340, 20), "isRunning=" + isRunning + "  Dead=" + isDead);
         GUI.Label(new Rect(20, 150, 340, 20), "RootMotion  : " + (animator != null && animator.applyRootMotion ? "AKTIF (bisa bentrok)" : "mati"));
         GUI.Label(new Rect(20, 170, 340, 20), "Dodge=" + isDodging + "  Kebal=" + IsInvincible + "  Cooldown=" + Mathf.Max(0f, dodgeCooldownTimer).ToString("F2"));
+        GUI.Label(new Rect(20, 190, 340, 20), "Stagger=" + isStunned + "  KebalSetelahKena=" + Mathf.Max(0f, hitGraceTimer).ToString("F2"));
+        GUI.Label(new Rect(20, 210, 340, 20), "Parry=" + isParrying + "  Jendela=" + IsParryWindowActive + "  Shield=" + isShieldAttack);
+        GUI.Label(new Rect(20, 230, 340, 20),
+            "StateTime=" + (animator != null ? animator.GetCurrentAnimatorStateInfo(0).normalizedTime.ToString("F2") : "-")
+            + "  BukaDi=" + attackUnlockAt.ToString("F2") + "  KunciAnimasi=" + attackDrivenByAnimator);
     }
 
     // ============================================================
     //  6. API PUBLIK
     // ============================================================
+    /// <summary>
+    /// Panggil dari musuh / hitbox saat serangan mengenai pemain. Hasilnya memberi tahu pemanggil harus apa:
+    ///   Hit        -> serangan kena: kurangi HP pemain.
+    ///   Parried    -> pemain berhasil parry: JANGAN kurangi HP, buat PENYERANG stagger / terbuka untuk riposte.
+    ///   Invincible -> pemain kebal (i-frame dodge / kebal setelah kena): tidak ada damage.
+    ///   Dead       -> pemain sudah mati: abaikan.
+    /// Pada hasil Hit, karakter stagger, terdorong menjauh dari attackerPosition, dan menghadapnya.
+    /// </summary>
+    public HitResult TakeHit(Vector3 attackerPosition)
+    {
+        if (isDead) return HitResult.Dead;
+
+        // Arah menjauh dari penyerang (bidang datar).
+        Vector3 away = transform.position - attackerPosition;
+        away.y = 0f;
+        if (away.sqrMagnitude < 0.0001f) away = -transform.forward;
+        away.Normalize();
+
+        // 1) Parry berhasil kalau serangan tiba tepat di jendela parry.
+        if (IsParryWindowActive)
+        {
+            if (faceAttackerOnHit)
+                transform.rotation = Quaternion.LookRotation(-away, Vector3.up);
+
+            // Persingkat sisa pemulihan supaya pemain bisa langsung membalas (riposte).
+            parryTimer = Mathf.Max(parryTimer, parryDuration - parrySuccessRecovery);
+            hitGraceTimer = Mathf.Max(hitGraceTimer, parrySuccessInvincibleTime);
+
+            onParrySuccess.Invoke();
+            return HitResult.Parried;
+        }
+
+        // 2) Kebal (i-frame dodge atau kebal setelah terkena serangan).
+        if (IsInvincible) return HitResult.Invincible;
+
+        // 3) Serangan kena.
+        hitKnockbackDirection = away;
+
+        // Hadap penyerang supaya animasi gethit terlihat wajar.
+        if (faceAttackerOnHit)
+            transform.rotation = Quaternion.LookRotation(-away, Vector3.up);
+
+        // Batalkan semua aksi yang sedang berjalan.
+        isAttacking = false;
+        isShieldAttack = false;
+        attackTimer = 0f;
+        bufferTimer = 0f;
+        comboIndex = -1;
+        comboTimer = 0f;
+        isDodging = false;
+        dodgeCooldownTimer = dodgeCooldown;
+        isParrying = false;
+        parryCooldownTimer = parryCooldown;
+        horizontalVelocity = Vector3.zero;
+
+        isStunned = true;
+        hitTimer = 0f;
+        hitGraceTimer = hitInvincibleTime;
+
+        if (animator != null)
+        {
+            animator.ResetTrigger(AttackHash);
+            animator.ResetTrigger(ShieldAttackHash);
+            animator.ResetTrigger(ParryHash);
+            animator.ResetTrigger(JumpHash);
+            animator.ResetTrigger(DodgeHash);
+
+            // Sesuaikan kecepatan klip gethit dengan durasi stagger.
+            animator.SetFloat(HitSpeedMultHash, hitClipLength / hitStunDuration);
+            animator.SetTrigger(HitHash);
+        }
+
+        onHit.Invoke();
+        return HitResult.Hit;
+    }
+
+    /// <summary>Versi tanpa posisi penyerang: dianggap datang dari depan karakter.</summary>
+    public HitResult TakeHit()
+    {
+        return TakeHit(transform.position + transform.forward);
+    }
+
     /// <summary>Panggil dari sistem HP / enemy / trigger untuk memainkan animasi death.</summary>
     public void PlayDeath()
     {
@@ -717,7 +1176,10 @@ public class PlayerMovement : MonoBehaviour
 
         isDead = true;
         isAttacking = false;
+        isShieldAttack = false;
         isDodging = false;
+        isStunned = false;
+        isParrying = false;
         bufferTimer = 0f;
         horizontalVelocity = Vector3.zero;
         verticalVelocity = 0f;
@@ -729,6 +1191,9 @@ public class PlayerMovement : MonoBehaviour
             animator.ResetTrigger(AttackHash);
             animator.ResetTrigger(JumpHash);
             animator.ResetTrigger(DodgeHash);
+            animator.ResetTrigger(HitHash);
+            animator.ResetTrigger(ShieldAttackHash);
+            animator.ResetTrigger(ParryHash);
             animator.SetTrigger(DieHash);
         }
 
@@ -740,6 +1205,11 @@ public class PlayerMovement : MonoBehaviour
     {
         isDead = false;
         isDodging = false;
+        isStunned = false;
+        isParrying = false;
+        isShieldAttack = false;
+        hitGraceTimer = 0f;
+        parryCooldownTimer = 0f;
         dodgeCooldownTimer = 0f;
         horizontalVelocity = Vector3.zero;
         verticalVelocity = 0f;
@@ -763,6 +1233,9 @@ public class PlayerMovement : MonoBehaviour
             animator.ResetTrigger(JumpHash);
             animator.SetInteger(AttackIndexHash, 0);
             animator.ResetTrigger(DodgeHash);
+            animator.ResetTrigger(HitHash);
+            animator.ResetTrigger(ShieldAttackHash);
+            animator.ResetTrigger(ParryHash);
 
             int idleHash = Animator.StringToHash(idleStateName);
             if (animator.HasState(0, idleHash))
@@ -795,8 +1268,16 @@ public class PlayerMovement : MonoBehaviour
     public bool IsAttacking => isAttacking;
     public bool IsDodging => isDodging;
 
-    /// <summary>True selama jendela i-frame dodge. Sistem damage musuh harus mengecek ini sebelum melukai pemain.</summary>
-    public bool IsInvincible => isDodging && dodgeTimer >= invincibleStart && dodgeTimer <= invincibleEnd;
+    /// <summary>True selama i-frame dodge atau kebal setelah terkena serangan. Cukup panggil TakeHit(); ia sudah mengecek ini.</summary>
+    public bool IsInvincible =>
+        (isDodging && dodgeTimer >= invincibleStart && dodgeTimer <= invincibleEnd) || hitGraceTimer > 0f;
+
+    public bool IsStunned => isStunned;
+    public bool IsShieldAttacking => isShieldAttack;
+    public bool IsParrying => isParrying;
+
+    /// <summary>True selama jendela parry aktif (serangan yang tiba sekarang akan di-parry).</summary>
+    public bool IsParryWindowActive => isParrying && parryTimer >= parryWindowStart && parryTimer <= parryWindowEnd;
     public float CurrentSpeed => horizontalVelocity.magnitude;
 
     /// <summary>Nilai 0..1 yang dikirim ke parameter Animator "Speed".</summary>
