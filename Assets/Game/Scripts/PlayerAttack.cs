@@ -154,6 +154,7 @@ public class PlayerAttack : MonoBehaviour
             if (nearest == null)
             {
                 if (logAttack) Debug.Log("[PlayerAttack] " + name + ": ayunan meleset, tidak ada musuh di area pukul.", this);
+                if (logAttack) LogMissDiagnosis();
                 onWhiff.Invoke();
                 return;
             }
@@ -167,6 +168,7 @@ public class PlayerAttack : MonoBehaviour
             if (hitBuffer.Count == 0)
             {
                 if (logAttack) Debug.Log("[PlayerAttack] " + name + ": ayunan meleset, tidak ada musuh di area pukul.", this);
+                if (logAttack) LogMissDiagnosis();
                 onWhiff.Invoke();
                 return;
             }
@@ -176,6 +178,47 @@ public class PlayerAttack : MonoBehaviour
         }
 
         hitEvent.Invoke();
+    }
+
+    /// <summary>
+    /// Menjelaskan di Console KENAPA pukulan meleset: untuk tiap musuh di scene dicetak jarak collider-nya
+    /// ke titik pukul, apakah layer-nya masuk Target Layers, dan status collider / hidup-matinya.
+    /// Hanya dipanggil saat Log Attack aktif.
+    /// </summary>
+    private void LogMissDiagnosis()
+    {
+        Vector3 center = playerMovement.HitPointPosition;
+        EnemyAI[] enemies = FindObjectsByType<EnemyAI>(FindObjectsSortMode.None);
+
+        if (enemies.Length == 0)
+        {
+            Debug.Log("[PlayerAttack] Diagnosis: tidak ada komponen EnemyAI di scene.", this);
+            return;
+        }
+
+        foreach (EnemyAI enemy in enemies)
+        {
+            int layer = enemy.gameObject.layer;
+            bool layerOk = (targetLayers.value & (1 << layer)) != 0;
+            Collider col = enemy.GetComponentInChildren<Collider>();
+
+            string colliderText;
+            if (col == null)
+            {
+                colliderText = "TIDAK punya Collider";
+            }
+            else
+            {
+                // Bounds dipakai (bukan ClosestPoint collider) supaya aman untuk Mesh Collider non-convex.
+                float distance = Vector3.Distance(center, col.bounds.ClosestPoint(center));
+                colliderText = "jarak ke collider " + distance.ToString("F2") + " m (radius pukulan " + hitRadius.ToString("F2") + " m)" +
+                               ", collider " + (col.enabled ? "aktif" : "MATI") + (col.isTrigger ? ", trigger" : "");
+            }
+
+            Debug.Log("[PlayerAttack] Diagnosis '" + enemy.name + "': " + colliderText +
+                      ", layer '" + LayerMask.LayerToName(layer) + "' " + (layerOk ? "termasuk" : "TIDAK termasuk") + " di Target Layers" +
+                      ", musuh " + (enemy.IsDead ? "sudah mati" : "hidup") + ".", enemy);
+        }
     }
 
     /// <summary>Memberi damage ke satu musuh lalu membuatnya stagger.</summary>
