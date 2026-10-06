@@ -67,6 +67,11 @@ public class Health : MonoBehaviour
     [Tooltip("Dipanggil setiap kali terkena damage, dengan nilai float = jumlah damage yang benar-benar diterima.")]
     [SerializeField] private UnityEvent<float> onDamaged = new UnityEvent<float>();
 
+    [Tooltip("Dipanggil setiap kali terkena damage, dengan parameter posisi penyerang (Vector3) dan jumlah damage. " +
+             "Hanya terpicu kalau pemanggil memakai TakeDamage(amount, attackerPosition). " +
+             "Hubungkan ke HitVFX.SpawnHitVFX(Vector3, float) untuk efek darah.")]
+    [SerializeField] private UnityEvent<Vector3, float> onDamagedWithPosition = new UnityEvent<Vector3, float>();
+
     // ============================================================
     //  DEBUG
     // ============================================================
@@ -156,6 +161,18 @@ public class Health : MonoBehaviour
     /// </summary>
     public void TakeDamage(float amount)
     {
+        DoTakeDamage(amount, false, Vector3.zero);
+    }
+
+    /// <summary>Sama dengan TakeDamage(amount), tapi juga mengirim posisi penyerang
+    /// lewat event onDamagedWithPosition. Perilaku HP dan event lama tidak berubah.</summary>
+    public void TakeDamage(float amount, Vector3 attackerPosition)
+    {
+        DoTakeDamage(amount, true, attackerPosition);
+    }
+
+    private void DoTakeDamage(float amount, bool hasAttackerPosition, Vector3 attackerPosition)
+    {
         if (isDead) return;
         if (amount <= 0f) return;
 
@@ -168,6 +185,7 @@ public class Health : MonoBehaviour
 
         onDamaged.Invoke(amount);
         onHealthChanged.Invoke(currentHealth);
+        if (hasAttackerPosition) onDamagedWithPosition.Invoke(attackerPosition, amount);
 
         if (!isDead) return;
 

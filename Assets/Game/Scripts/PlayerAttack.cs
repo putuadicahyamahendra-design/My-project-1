@@ -100,6 +100,18 @@ public class PlayerAttack : MonoBehaviour
     [SerializeField] private bool logAttack = false;
 
     // ============================================================
+    //  EVENT UNTUK SCRIPT LAIN (mis. AttackVFX)
+    // ============================================================
+    /// <summary>Dipanggil tiap momen pukulan (ayunan), kena atau meleset. Parameter: true kalau serangan perisai.</summary>
+    public event System.Action<bool> Swung;
+
+    /// <summary>
+    /// Dipanggil tiap musuh yang terkena damage. Parameter: titik kena (dunia), arah dari pemain ke musuh
+    /// (mendatar, sudah dinormalkan), dan true kalau serangan perisai.
+    /// </summary>
+    public event System.Action<Vector3, Vector3, bool> EnemyHit;
+
+    // ============================================================
     //  STATE
     // ============================================================
     private PlayerMovement playerMovement;
@@ -127,10 +139,13 @@ public class PlayerAttack : MonoBehaviour
 
         // Satu event ini melayani combo biasa dan serangan perisai, jadi damage
         // dan durasi stagger-nya dipilih dari flag serangan yang sedang berjalan.
-        if (playerMovement.IsCurrentAttackShield)
-            ApplyToEnemies(shieldDamageAmount, shieldStaggerDuration, onShieldHitEnemy);
+        bool isShield = playerMovement.IsCurrentAttackShield;
+        if (Swung != null) Swung.Invoke(isShield);
+
+        if (isShield)
+            ApplyToEnemies(shieldDamageAmount, shieldStaggerDuration, onShieldHitEnemy, true);
         else
-            ApplyToEnemies(GetComboDamage(), staggerDuration, onHitEnemy);
+            ApplyToEnemies(GetComboDamage(), staggerDuration, onHitEnemy, false);
     }
 
     /// <summary>
@@ -142,11 +157,12 @@ public class PlayerAttack : MonoBehaviour
         if (playerMovement == null) playerMovement = GetComponent<PlayerMovement>();
         if (playerMovement == null || playerMovement.IsDead) return;
 
-        ApplyToEnemies(shieldDamageAmount, shieldStaggerDuration, onShieldHitEnemy);
+        if (Swung != null) Swung.Invoke(true);
+        ApplyToEnemies(shieldDamageAmount, shieldStaggerDuration, onShieldHitEnemy, true);
     }
 
     /// <summary>Mencari musuh di area pukulan lalu mengirim damage ke semuanya.</summary>
-    private void ApplyToEnemies(float damage, float stagger, UnityEvent hitEvent)
+    private void ApplyToEnemies(float damage, float stagger, UnityEvent hitEvent, bool isShield)
     {
         if (hitSingleTarget)
         {
@@ -159,7 +175,7 @@ public class PlayerAttack : MonoBehaviour
                 return;
             }
 
-            DamageEnemy(nearest, damage, stagger);
+            DamageEnemy(nearest, damage, stagger, isShield);
         }
         else
         {
@@ -174,7 +190,7 @@ public class PlayerAttack : MonoBehaviour
             }
 
             for (int i = 0; i < hitBuffer.Count; i++)
-                DamageEnemy(hitBuffer[i], damage, stagger);
+                DamageEnemy(hitBuffer[i], damage, stagger, isShield);
         }
 
         hitEvent.Invoke();
@@ -221,8 +237,33 @@ public class PlayerAttack : MonoBehaviour
         }
     }
 
+    /// <summary>
+    /// Titik di badan musuh tempat efek percikan muncul: titik terdekat pada collider musuh dari titik pukulan,
+    /// dijaga di ketinggian dada supaya percikan tidak muncul di kaki saat ayunan rendah.
+    /// </summary>
+    private Vector3 GetHitPoint(EnemyAI enemy)
+    {
+        Collider col = enemy.GetComponentInChildren<Collider>();
+        if (col == null) return enemy.transform.position + Vector3.up * 1.2f;
+
+        Vector3 point = col.bounds.ClosestPoint(playerMovement.HitPointPosition);
+
+        float minY = enemy.transform.position.y + 0.8f;
+        float maxY = Mathf.Max(minY, col.bounds.max.y - 0.3f);
+        point.y = Mathf.Clamp(point.y, minY, maxY);
+
+        // Dorong sedikit ke arah pemain supaya efek impact muncul di permukaan
+        // collider musuh, bukan tersembunyi di dalamnya (bounds AABB bisa
+        // menahan titik di dalam mesh asli).
+        Vector3 toPlayer = transform.position - point;
+        if (toPlayer.sqrMagnitude > 0.0001f)
+            point += toPlayer.normalized * 0.1f;
+
+        return point;
+    }
+
     /// <summary>Memberi damage ke satu musuh lalu membuatnya stagger.</summary>
-    private void DamageEnemy(EnemyAI enemy, float damage, float stagger)
+    private void DamageEnemy(EnemyAI enemy, float damage, float stagger, bool isShield)
     {
         if (enemy == null || enemy.IsDead) return;
 
@@ -239,6 +280,17 @@ public class PlayerAttack : MonoBehaviour
         // Musuh yang HP-nya habis di langkah damage di atas sudah berstatus Dead, jadi tidak
         // perlu di-stagger lagi (Stagger() juga aman dipanggil dua kali).
         if (staggerOnHit && !enemy.IsDead) enemy.Stagger(stagger > 0f ? stagger : -1f);
+
+        // Kabari script efek visual (AttackVFX) di titik yang kena. Dikirim juga untuk pukulan yang
+        // membunuh, supaya serangan terakhir tetap menampilkan percikan.
+        if (EnemyHit != null)
+        {
+            Vector3 direction = enemy.transform.position - transform.position;
+            direction.y = 0f;
+            direction = direction.sqrMagnitude > 0.0001f ? direction.normalized : transform.forward;
+
+            EnemyHit.Invoke(GetHitPoint(enemy), direction, isShield);
+        }
 
         if (logAttack) Debug.Log("[PlayerAttack] " + enemy.name + " kena " + damage + " damage.", this);
     }

@@ -1392,6 +1392,8 @@ GameObject:
   - component: {fileID: 9187868704770076169}
   - component: {fileID: 7138628133804367124}
   - component: {fileID: 4763445019551926701}
+  - component: {fileID: 3846541433859553773}
+  - component: {fileID: 9826530776413464}
   m_Layer: 6
   m_Name: Enemy1
   m_TagString: Enemy
@@ -1483,7 +1485,7 @@ MonoBehaviour:
   walkDistance: 5
   turnSpeed: 360
   repathInterval: 0.2
-  attackRange: 2.2
+  attackRange: 1.8
   attackAngle: 45
   attackCooldown: 0.2
   attackVariants: 1
@@ -1515,7 +1517,7 @@ MonoBehaviour:
   onDeath:
     m_PersistentCalls:
       m_Calls: []
-  showDebugInfo: 1
+  showDebugInfo: 0
 --- !u!114 &9187868704770076169
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -1553,6 +1555,21 @@ MonoBehaviour:
       m_Calls: []
   onDamaged:
     m_PersistentCalls:
+      m_Calls:
+      - m_Target: {fileID: 7156399476875798677}
+        m_TargetAssemblyTypeName: 
+        m_MethodName: 
+        m_Mode: 0
+        m_Arguments:
+          m_ObjectArgument: {fileID: 0}
+          m_ObjectArgumentAssemblyTypeName: 
+          m_IntArgument: 0
+          m_FloatArgument: 0
+          m_StringArgument: 
+          m_BoolArgument: 0
+        m_CallState: 2
+  onDamagedWithPosition:
+    m_PersistentCalls:
       m_Calls: []
   logDamage: 0
 --- !u!114 &7138628133804367124
@@ -1586,9 +1603,9 @@ MonoBehaviour:
   onHitPlayer:
     m_PersistentCalls:
       m_Calls:
-      - m_Target: {fileID: 7138628133804367124}
-        m_TargetAssemblyTypeName: EnemyAttack, Assembly-CSharp
-        m_MethodName: PerformHitCheck
+      - m_Target: {fileID: 9826530776413464}
+        m_TargetAssemblyTypeName: HitVFX, Assembly-CSharp
+        m_MethodName: SpawnHitVFX
         m_Mode: 1
         m_Arguments:
           m_ObjectArgument: {fileID: 0}
@@ -1628,6 +1645,61 @@ CapsuleCollider:
   m_Height: 2.63
   m_Direction: 1
   m_Center: {x: 0, y: 1.02, z: 0}
+--- !u!114 &3846541433859553773
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 7156399476875798677}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 0349c32f1e5dc7544903efcdaf15c5a6, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::EnemyHealthBar
+  barWidth: 1.4
+  barHeight: 0.12
+  borderThickness: 0.015
+  autoHeight: 1
+  heightMargin: 0.35
+  manualHeight: 2.5
+  mode: 1
+  visibleDuration: 4
+  maxVisibleDistance: 25
+  fadeSpeed: 6
+  scaleWithDistance: 0
+  referenceDistance: 8
+  frameColor: {r: 0, g: 0, b: 0, a: 0.9}
+  backgroundColor: {r: 0.16, g: 0.05, b: 0.05, a: 0.95}
+  fillColor: {r: 0.78, g: 0.09, b: 0.09, a: 1}
+  delayColor: {r: 1, g: 0.82, b: 0.35, a: 1}
+  delayWait: 0.5
+  delaySpeed: 0.8
+  logSetup: 1
+--- !u!114 &9826530776413464
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 7156399476875798677}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 878e0e58bbacf6a4ea32ca5c22c8f07c, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::HitVFX
+  overrideOwner: 0
+  bloodPrefab: {fileID: 6676388374101041560, guid: 5fc732ab949526a4fb63251cd092987e, type: 3}
+  spawnHeight: 1.2
+  spawnRadius: 0.2
+  sprayTowardAttacker: 1
+  scaleMultiplier: 1
+  lifetimeMultiplier: 1
+  minDamageForMaxEffect: 30
+  forcePlayOnSpawn: 1
+  destroyWhenParticlesEnd: 1
+  fallbackLifetime: 1.5
+  logSpawn: 0
 --- !u!1 &7248444117969235149
 GameObject:
   m_ObjectHideFlags: 0
