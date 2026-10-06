@@ -270,7 +270,9 @@ public class PlayerAttack : MonoBehaviour
         Health enemyHealth = enemy.GetComponent<Health>();
         if (enemyHealth != null)
         {
-            enemyHealth.TakeDamage(damage);
+            // Posisi pemain ikut dikirim, supaya Health.onDamagedWithPosition (HitVFX / efek darah)
+            // tahu dari mana serangan datang dan bisa menyemburkan darah ke arah yang benar.
+            enemyHealth.TakeDamage(damage, transform.position);
         }
         else if (logAttack)
         {

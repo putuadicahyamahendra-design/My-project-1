@@ -228,7 +228,9 @@ public class HitVFX : MonoBehaviour
         float max = -1f;
         foreach (ParticleSystem ps in systems)
         {
-            if (ps.main.loop) continue; // partikel looping tidak berhenti sendiri, pakai Lifetime manual
+            // Salah satu sistem looping tidak berhenti sendiri. Kalau dilewati begitu saja, efek bisa
+            // dihancurkan oleh durasi sistem lain yang lebih pendek. Kembalikan -1 supaya Lifetime manual dipakai.
+            if (ps.main.loop) return -1f;
 
             float total = ResolveMax(ps.main.startDelay) + ps.main.duration + ResolveMax(ps.main.startLifetime);
             if (total > max) max = total;
