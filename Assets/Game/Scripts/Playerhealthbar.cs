@@ -15,6 +15,9 @@ using UnityEngine.UI;
 ///   - Perubahan HP dideteksi sendiri tiap frame, jadi tidak perlu menyambung event di Inspector.
 ///   - Saat terkena damage, bar merah berkedip putih sebentar, lalu bar kuning menyusut perlahan.
 ///
+/// Di bawah bar HP ada bar stamina kuning (muncul kalau ada komponen Stamina di Player). Bar stamina
+/// berubah warna saat pemain kehabisan tenaga dan berkedip merah saat sebuah aksi ditolak.
+///
 /// Catatan: panel debug PlayerMovement (Show Debug Info) digambar di kiri atas juga dan menutupi
 /// HUD ini. Matikan Show Debug Info di PlayerMovement kalau bar tidak terlihat.
 ///
@@ -87,6 +90,35 @@ public class PlayerHealthBar : MonoBehaviour
     [SerializeField] private Color iconAccentColor = new Color(0.85f, 0.62f, 0.25f, 1f);
 
     // ============================================================
+    //  BAR STAMINA
+    // ============================================================
+    [Header("Bar Stamina")]
+    [Tooltip("Tampilkan bar stamina kuning di bawah bar HP. Hanya muncul kalau komponen Stamina ditemukan.")]
+    [SerializeField] private bool showStaminaBar = true;
+
+    [Tooltip("Komponen Stamina milik pemain. Kalau kosong, dicari otomatis di GameObject ini, lalu di objek PlayerMovement.")]
+    [SerializeField] private Stamina staminaTarget;
+
+    [Tooltip("Panjang bar stamina (piksel pada layar 1920x1080). Biasanya sedikit lebih pendek dari bar HP.")]
+    [SerializeField, Range(100f, 1200f)] private float staminaBarWidth = 420f;
+
+    [Tooltip("Tinggi bar stamina (piksel).")]
+    [SerializeField, Range(4f, 40f)] private float staminaBarHeight = 12f;
+
+    [Tooltip("Jarak antara bar HP dan bar stamina (piksel).")]
+    [SerializeField, Range(0f, 30f)] private float staminaGap = 6f;
+
+    [SerializeField] private Color staminaColor = new Color(0.93f, 0.74f, 0.20f, 1f);
+    [SerializeField] private Color staminaBackgroundColor = new Color(0.10f, 0.08f, 0.03f, 0.92f);
+    [Tooltip("Warna bar saat pemain kehabisan tenaga dan belum boleh beraksi lagi.")]
+    [SerializeField] private Color staminaExhaustedColor = new Color(0.50f, 0.33f, 0.10f, 1f);
+    [Tooltip("Warna kedipan bar saat sebuah aksi ditolak karena stamina kurang.")]
+    [SerializeField] private Color staminaDeniedColor = new Color(0.90f, 0.20f, 0.15f, 1f);
+
+    [Tooltip("Lama kedipan merah saat aksi ditolak (detik). 0 = tanpa kedipan.")]
+    [SerializeField, Range(0f, 1f)] private float deniedFlashDuration = 0.25f;
+
+    // ============================================================
     //  ANIMASI
     // ============================================================
     [Header("Animasi")]
@@ -122,6 +154,8 @@ public class PlayerHealthBar : MonoBehaviour
     private GameObject hudRoot;
     private SlantedBarGraphic fillBar;       // bar HP merah
     private SlantedBarGraphic delayBar;      // bar kuning (HP yang baru hilang)
+    private SlantedBarGraphic staminaBar;    // bar stamina kuning-emas
+    private Stamina stamina;                 // sumber stamina (opsional)
 
     private float lastHealth;                // HP frame sebelumnya, untuk mendeteksi damage
     private float delayValue = 1f;           // posisi bar kuning (0..1)
@@ -145,6 +179,23 @@ public class PlayerHealthBar : MonoBehaviour
         {
             Debug.LogError("[PlayerHealthBar] Komponen Health pemain tidak ditemukan. " +
                            "Tambahkan Health ke GameObject Player, atau isi kolom 'Target' di Inspector.", this);
+        }
+
+        ResolveStamina();
+    }
+
+    /// <summary>Mencari komponen Stamina. Tidak wajib: tanpa Stamina, bar stamina tidak dibuat.</summary>
+    private void ResolveStamina()
+    {
+        if (!showStaminaBar) return;
+
+        stamina = staminaTarget;
+        if (stamina == null) stamina = GetComponent<Stamina>();
+
+        if (stamina == null)
+        {
+            PlayerMovement player = FindAnyObjectByType<PlayerMovement>();
+            if (player != null) stamina = player.GetComponent<Stamina>();
         }
     }
 
@@ -198,6 +249,8 @@ public class PlayerHealthBar : MonoBehaviour
         flashTimer = Mathf.Max(0f, flashTimer - dt);
         float flash = flashDuration > 0f ? flashTimer / flashDuration : 0f;
         fillBar.color = Color.Lerp(fillColor, flashColor, flash);
+
+        UpdateStaminaBar();
     }
 
     // ============================================================
@@ -221,7 +274,11 @@ public class PlayerHealthBar : MonoBehaviour
 
         // Panel jangkar di pojok kiri atas.
         float barX = showIcon ? iconSize + iconGap : 0f;
-        float panelHeight = Mathf.Max(showIcon ? iconSize : 0f, barHeight);
+        bool hasStaminaBar = showStaminaBar && stamina != null;
+        float staminaBlock = hasStaminaBar ? staminaGap + staminaBarHeight : 0f;
+        float barsHeight = barHeight + staminaBlock;                       // tinggi bar HP + bar stamina
+        float panelHeight = Mathf.Max(showIcon ? iconSize : 0f, barsHeight);
+        float barsTop = (panelHeight - barsHeight) * 0.5f;                 // kedua bar dipusatkan terhadap ikon
 
         RectTransform panel = CreateRect("Panel", hudRoot.transform);
         panel.anchorMin = new Vector2(0f, 1f);
@@ -237,7 +294,7 @@ public class PlayerHealthBar : MonoBehaviour
         bar.anchorMin = new Vector2(0f, 1f);
         bar.anchorMax = new Vector2(0f, 1f);
         bar.pivot = new Vector2(0f, 1f);
-        bar.anchoredPosition = new Vector2(barX, -(panelHeight - barHeight) * 0.5f);
+        bar.anchoredPosition = new Vector2(barX, -barsTop);
         bar.sizeDelta = new Vector2(barWidth, barHeight);
 
         // Urutan penambahan = urutan gambar (yang terakhir ada di paling depan).
@@ -245,6 +302,25 @@ public class PlayerHealthBar : MonoBehaviour
         CreateBar("Background", bar, backgroundColor, 0f);
         delayBar = CreateBar("Delay", bar, delayColor, 0f);
         fillBar = CreateBar("Fill", bar, fillColor, 0f);
+
+        // Bar stamina di bawah bar HP, rata kiri dengan bar HP.
+        if (hasStaminaBar)
+        {
+            RectTransform staminaRect = CreateRect("StaminaBar", panel);
+            staminaRect.anchorMin = new Vector2(0f, 1f);
+            staminaRect.anchorMax = new Vector2(0f, 1f);
+            staminaRect.pivot = new Vector2(0f, 1f);
+            staminaRect.anchoredPosition = new Vector2(barX, -(barsTop + barHeight + staminaGap));
+            staminaRect.sizeDelta = new Vector2(staminaBarWidth, staminaBarHeight);
+
+            // Kemiringan diskalakan mengikuti tinggi bar, supaya sudut miringnya sama dengan bar HP.
+            float staminaSlant = barHeight > 0f ? slant * staminaBarHeight / barHeight : slant;
+
+            CreateBar("Frame", staminaRect, frameColor, -borderThickness).Slant = staminaSlant;
+            CreateBar("Background", staminaRect, staminaBackgroundColor, 0f).Slant = staminaSlant;
+            staminaBar = CreateBar("Fill", staminaRect, staminaColor, 0f);
+            staminaBar.Slant = staminaSlant;
+        }
 
         if (logSetup)
             Debug.Log("[PlayerHealthBar] HUD dibuat untuk '" + target.name + "'.", this);
@@ -361,6 +437,22 @@ public class PlayerHealthBar : MonoBehaviour
         }
 
         lastHealth = current;
+    }
+
+    /// <summary>Mengisi bar stamina dan mengatur warnanya: normal, kehabisan tenaga, atau berkedip merah saat aksi ditolak.</summary>
+    private void UpdateStaminaBar()
+    {
+        if (staminaBar == null || stamina == null) return;
+
+        staminaBar.FillAmount = stamina.Normalized;
+
+        Color baseColor = stamina.IsExhausted ? staminaExhaustedColor : staminaColor;
+
+        float denied = 0f;
+        if (deniedFlashDuration > 0f)
+            denied = Mathf.Clamp01(1f - (Time.unscaledTime - stamina.LastDeniedTime) / deniedFlashDuration);
+
+        staminaBar.color = Color.Lerp(baseColor, staminaDeniedColor, denied);
     }
 
     private void ApplyFill(float fill)

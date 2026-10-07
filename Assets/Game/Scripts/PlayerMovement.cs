@@ -192,6 +192,29 @@ public class PlayerMovement : MonoBehaviour
     [SerializeField] private bool requireLockedCursor = true;
 
     // ============================================================
+    //  STAMINA
+    // ============================================================
+    [Header("Stamina")]
+    [Tooltip("Komponen Stamina pemain. Kalau kosong, dicari otomatis di GameObject ini. " +
+             "Kalau komponennya tidak ada sama sekali, semua aksi berjalan tanpa memakai stamina.")]
+    [SerializeField] private Stamina stamina;
+
+    [Tooltip("Stamina yang terpakai tiap kali memulai satu serangan combo.")]
+    [SerializeField, Min(0f)] private float attackStaminaCost = 15f;
+
+    [Tooltip("Stamina yang terpakai tiap kali memulai serangan perisai (klik kanan).")]
+    [SerializeField, Min(0f)] private float shieldAttackStaminaCost = 25f;
+
+    [Tooltip("Stamina yang terpakai tiap kali dodge (side step).")]
+    [SerializeField, Min(0f)] private float dodgeStaminaCost = 20f;
+
+    [Tooltip("Stamina yang terkuras tiap detik selama berlari dan bergerak.")]
+    [SerializeField, Min(0f)] private float runStaminaPerSecond = 12f;
+
+    [Tooltip("Stamina minimal yang dibutuhkan untuk MULAI berlari. Setelah mulai, berlari terus sampai stamina habis.")]
+    [SerializeField, Min(0f)] private float minStaminaToRun = 10f;
+
+    // ============================================================
     //  SIDE STEP (DODGE)
     // ============================================================
     [Header("Side Step (Dodge)")]
@@ -346,6 +369,7 @@ public class PlayerMovement : MonoBehaviour
     private Vector2 moveInput;            // input WASD mentah, -1..1
 
     private bool isRunning;
+    private bool runningWithStamina;     // sedang berlari dengan stamina yang terkuras
     private bool isGrounded;
     private bool isAttacking;
     private bool isDead;
@@ -415,6 +439,9 @@ public class PlayerMovement : MonoBehaviour
     private void Awake()
     {
         controller = GetComponent<CharacterController>();
+
+        // Stamina opsional: tanpa komponen ini semua aksi berjalan seperti biasa tanpa biaya.
+        if (stamina == null) stamina = GetComponent<Stamina>();
 
         if (animator == null)
             animator = GetComponentInChildren<Animator>();
@@ -724,6 +751,9 @@ public class PlayerMovement : MonoBehaviour
         if (isParrying) return;       // tidak bisa menyerang saat parry (input tetap masuk buffer)
         if (comboLength <= 0) return; // serangan dimatikan
 
+        // Stamina: serangan tidak dimulai kalau stamina kurang (bar stamina berkedip sebagai tanda).
+        if (!SpendStamina(attackStaminaCost)) return;
+
         comboIndex = (comboIndex + 1) % comboLength;
         // Lama kunci serangan (cadangan berbasis waktu): ikuti panjang klip.
         float lockTime = attackDuration;
@@ -859,6 +889,12 @@ public class PlayerMovement : MonoBehaviour
         if (dodgeCooldownTimer > 0f) return;
         if (!controller.isGrounded) return;
 
+        // Kalau dodge tidak boleh membatalkan serangan yang berjalan, berhenti di sini sebelum stamina terpakai.
+        if (isAttacking && !dodgeCancelsAttack) return;
+
+        // Stamina: dibayar SEBELUM serangan dibatalkan, supaya dodge yang gagal tidak merusak serangan.
+        if (!SpendStamina(dodgeStaminaCost)) return;
+
         if (isAttacking)
         {
             if (!dodgeCancelsAttack) return;
@@ -943,6 +979,9 @@ public class PlayerMovement : MonoBehaviour
         if (isDead || isAttacking) return;
         if (isDodging || isStunned || isParrying) return;
 
+        // Stamina: serangan perisai lebih mahal daripada serangan combo.
+        if (!SpendStamina(shieldAttackStaminaCost)) return;
+
         // Serangan perisai memutus rantai combo.
         comboIndex = -1;
         comboTimer = 0f;
@@ -1015,6 +1054,46 @@ public class PlayerMovement : MonoBehaviour
     // ============================================================
     //  3. GERAK + ROTASI + GRAVITASI
     // ============================================================
+    /// <summary>Memakai stamina untuk satu aksi. True kalau boleh (atau kalau sistem stamina tidak dipakai).</summary>
+    private bool SpendStamina(float cost)
+    {
+        if (stamina == null || cost <= 0f) return true;
+        return stamina.TryConsume(cost);
+    }
+
+    /// <summary>
+    /// Menentukan apakah pemain boleh berlari frame ini, sambil menguras stamina.
+    /// Mulai berlari butuh stamina minimal (Min Stamina To Run); setelah mulai, berlari terus
+    /// sampai stamina habis, lalu otomatis turun jadi berjalan.
+    /// </summary>
+    private bool UpdateRunStamina(float dt)
+    {
+        if (stamina == null) return isRunning;   // tanpa stamina: perilaku lama
+
+        if (!isRunning)
+        {
+            runningWithStamina = false;
+            return false;
+        }
+
+        // Saat menyerang kecepatan sudah dipelankan, jadi lari tidak menguras stamina.
+        if (isAttacking) return true;
+
+        if (!runningWithStamina)
+        {
+            if (stamina.IsExhausted || stamina.Current < minStaminaToRun) return false;
+            runningWithStamina = true;
+        }
+
+        if (!stamina.Drain(runStaminaPerSecond, dt))
+        {
+            runningWithStamina = false;
+            return false;
+        }
+
+        return true;
+    }
+
     private void TickMovement(float dt)
     {
         // --- Arah relatif kamera (W selalu menjauh dari kamera) ---
@@ -1034,11 +1113,15 @@ public class PlayerMovement : MonoBehaviour
         float targetSpeed = 0f;
         if (moveInput.sqrMagnitude >= 0.01f)
         {
-            targetSpeed = isRunning ? runSpeed : walkSpeed;
+            // Berlari menguras stamina; kalau stamina habis, otomatis turun jadi berjalan.
+            targetSpeed = UpdateRunStamina(dt) ? runSpeed : walkSpeed;
 
             // Pelan HANYA saat sedang menyerang (bukan setiap saat).
             if (isAttacking) targetSpeed *= attackMoveScale;
         }
+
+        // Berhenti bergerak = berhenti berlari, jadi mulai berlari lagi harus melewati syarat stamina minimal.
+        if (moveInput.sqrMagnitude < 0.01f) runningWithStamina = false;
 
         Vector3 targetVelocity = wishDirection * targetSpeed;
 
@@ -1322,6 +1405,9 @@ public class PlayerMovement : MonoBehaviour
         hitFired = true;
         attackTimer = 0f;
         bufferTimer = 0f;
+
+        if (stamina != null) stamina.ResetStamina();
+        runningWithStamina = false;
 
         // CharacterController harus dimatikan dulu saat teleport, kalau tidak
         // posisi bisa ditimpa kembali oleh controller pada Move() berikutnya.
