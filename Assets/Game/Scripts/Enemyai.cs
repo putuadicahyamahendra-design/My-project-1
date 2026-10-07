@@ -118,8 +118,13 @@ public class EnemyAI : MonoBehaviour
              "Setelah itu arahnya dikunci, jadi pemain bisa menghindar ke samping (dodge).")]
     [SerializeField, Range(0f, 1f)] private float trackPlayerUntil = 0.35f;
 
-    [Tooltip("Bagian animasi (0..1) saat pukulan mengenai. Event On Attack Hit dipanggil di titik ini.")]
+    [Tooltip("Bagian animasi (0..1) saat pukulan mengenai. Event On Attack Hit dipanggil di titik ini. " +
+             "Diabaikan kalau Instant Damage On Attack Start aktif.")]
     [SerializeField, Range(0.05f, 1f)] private float hitMoment = 0.5f;
+
+    [Tooltip("Kalau true, damage langsung diberikan saat serangan dimulai (awal animasi), " +
+             "tanpa menunggu Hit Moment. Kalau false, damage mengikuti Hit Moment seperti biasa.")]
+    [SerializeField] private bool instantDamageOnAttackStart = true;
 
     [Tooltip("Serangan dianggap selesai (musuh boleh bergerak lagi) di bagian animasi ini (0..1).")]
     [SerializeField, Range(0.3f, 1f)] private float attackEndAt = 0.95f;
@@ -399,6 +404,15 @@ public class EnemyAI : MonoBehaviour
         attackStateEntered = false;
         attackStartedInSameState = false;
 
+        // Damage instan: berikan pukulan seketika saat serangan dimulai,
+        // tanpa menunggu animasi berjalan sampai Hit Moment.
+        // Flag attackHitFired dipasang supaya pukulan tidak terpicu dua kali.
+        if (instantDamageOnAttackStart)
+        {
+            attackHitFired = true;
+            onAttackHit.Invoke();
+        }
+
         // Cari state serangan di Animator ("atack1" atau ejaan "attack1").
         attackDrivenByAnimator = false;
         if (animator != null)
@@ -427,6 +441,14 @@ public class EnemyAI : MonoBehaviour
     private void TickAttack(bool targetAlive, float distance, float dt)
     {
         attackElapsed += dt;
+
+        // Jaga-jaga kalau state Attack dipaksa dari luar tanpa lewat EnterAttack:
+        // tetap berikan damage instan sebelum pengecekan progress apa pun.
+        if (instantDamageOnAttackStart && !attackHitFired)
+        {
+            attackHitFired = true;
+            onAttackHit.Invoke();
+        }
 
         float progress;          // kemajuan serangan 0..1
         bool finished = false;
@@ -522,6 +544,10 @@ public class EnemyAI : MonoBehaviour
     {
         if (!cancelAttackIfOutOfRange) return false;
         if (attackHitFired) return false;                  // pukulan sudah terjadi: biarkan selesai
+        // Damage instan selalu menyebabkan attackHitFired == true sejak serangan dimulai,
+        // jadi baris di atas sudah menutup kasus ini. Pengecekan eksplisit berikut
+        // berjaga-jaga kalau flag entah bagaimana tidak terpasang.
+        if (instantDamageOnAttackStart) return false;      // damage sudah masuk: serangan tidak boleh dibatalkan
         if (progress >= hitMoment) return false;           // animasi sudah sampai titik pukulan
         if (target == null) return true;                   // target hilang / mati di tengah serangan
         if (distance > attackRange + cancelRangeLeeway) return true;
